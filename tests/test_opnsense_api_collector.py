@@ -21,6 +21,7 @@ IFINFO = {
             'device': 'igc0', 'identifier': 'wan', 'description': 'WAN', 'status': 'up',
             'macaddr': 'aa:bb:cc:00:00:01', 'media': '1000baseT <full-duplex>',
             'ipv4': [{'ipaddr': '203.0.113.84/22'}], 'addr4': '203.0.113.84/22',
+            'ipv6': [{'ipaddr': '2001:db8:1:2::84/64'}, {'ipaddr': 'fe80::1/64', 'link-local': True}],
             'gateways': ['203.0.113.1', 'fe80::1'],
             'ifctl.nameserver': ['198.51.100.53', '198.51.100.54'],
             'statistics': {
@@ -460,3 +461,37 @@ class TestPortLayoutOnModelSwitch:
         cfg = self._cfg({'UNIFI_GW_PLATFORM': 'opnsense-api'}, {'device': 'UGW3', 'ports': self.USG_PORTS})
         assert cfg.get('gateway', 'ports') == self.USG_PORTS
         assert not any('controller expects the WAN' in r.getMessage() for r in caplog.records)
+
+
+class TestIpv6:
+
+    def test_global_ipv6_only(self):
+        from collectors.opnsense_api import _global_ipv6
+        assert _global_ipv6([{'ipaddr': '2a02:1:2:3::5/64'}, {'ipaddr': 'fe80::1/64'},
+                             {'ipaddr': 'fd00::1/64'}, {'ipaddr': '2a02::9/64', 'vhid': '1'}, {}]) == ['2a02:1:2:3::5/64']
+
+    def test_ipv6_in_inform(self, api_config, fake_api):
+        row = fake_api.responses['/api/interfaces/overview/interfaces_info/1']['rows'][0]
+        row['ipv6'] = [{'ipaddr': '2a02:1:2:3::84/64'}, {'ipaddr': 'fe80::1/64'}]
+        dc = create_collector(api_config)
+        assert dc.data['ip']['eth0']['ipv6'] == ['2a02:1:2:3::84/64']
+        payload = json.loads(unifi_protocol._create_complete_inform(api_config, dc))
+        wan_if = [e for e in payload['if_table'] if e['name'] == 'eth0'][0]
+        assert wan_if['ipv6'] == ['2a02:1:2:3::84']
+        wan_net = [e for e in payload['network_table'] if e['name'] == 'eth0'][0]
+        assert wan_net['addresses'] == ['203.0.113.84/22', '2a02:1:2:3::84/64']
+        lan_net = [e for e in payload['network_table'] if e['name'] == 'eth1'][0]
+        assert lan_net['addresses'] == ['192.168.1.1/24']
+
+    def test_ipv6_in_uxg_port_table(self, fake_api):
+        from unifi_gateway import apply_env_config
+        cfg = configparser.RawConfigParser()
+        apply_env_config(cfg, environ={'UNIFI_GW_MODEL': 'uxg', 'OPNSENSE_API_URL': 'x',
+                                       'OPNSENSE_API_KEY': 'k', 'OPNSENSE_API_SECRET': 's'})
+        cfg.set('gateway', 'url', 'http://c:8080/inform')
+        row = fake_api.responses['/api/interfaces/overview/interfaces_info/1']['rows'][0]
+        row['ipv6'] = [{'ipaddr': '2a02:1:2:3::84/64'}]
+        dc = create_collector(cfg)
+        payload = json.loads(unifi_protocol._create_complete_inform(cfg, dc))
+        wan = [p for p in payload['port_table'] if p['is_uplink']][0]
+        assert wan['ipv6'] == ['2a02:1:2:3::84']

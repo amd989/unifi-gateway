@@ -94,6 +94,9 @@ def get_if_table(data, ports):
             'up': True,
             'uptime': uptime(),
         }
+        ipv6 = [a.split('/')[0] for a in data['ip'][iface].get('ipv6', [])]
+        if ipv6:
+            if_entry['ipv6'] = ipv6
         if iface == wan_if:
             if 'gateway' in data['ip'].get(iface, {}):
                 if_entry['gateways'] = [data['ip'][iface]['gateway']]
@@ -133,6 +136,8 @@ def get_network_table(data, ports):
             'stats': get_net_stats(data, iface),
             'up': 'true',
         }
+        # Global IPv6 addresses (collectors that know them, e.g. opnsense-api) follow the IPv4 one
+        net_entry['addresses'] += data['ip'][iface].get('ipv6', [])
         if iface == lan_if:
             net_entry['host_table'] = data.get('host_table', [])
             # UniFi OS controllers compare this sum with ipv4_active_leases to decide when to re-pull leases

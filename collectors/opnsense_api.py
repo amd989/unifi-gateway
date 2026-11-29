@@ -150,6 +150,22 @@ def _first_ipv4(values):
     return None
 
 
+def _global_ipv6(entries):
+    """OPNsense ipv6 entries ({'ipaddr': 'addr/len', ...}) -> global addresses as 'addr/len' (no link-local, no CARP)."""
+    out = []
+    for e in entries or []:
+        cidr = str((e or {}).get('ipaddr') or '')
+        if not cidr or e.get('vhid'):
+            continue
+        try:
+            iface = ipaddress.ip_interface(cidr if '/' in cidr else cidr + '/128')
+        except ValueError:
+            continue
+        if iface.version == 6 and iface.ip.is_global:
+            out.append(f'{iface.ip}/{iface.network.prefixlen}')
+    return out
+
+
 def _rows(response):
     if isinstance(response, dict):
         return response.get('rows') or []
@@ -377,6 +393,9 @@ class OPNsenseApiCollector(BaseCollector):
             except ValueError:
                 continue
             entry = {'address': str(iface.ip), 'netmask': str(iface.netmask)}
+            ipv6 = _global_ipv6(row.get('ipv6'))
+            if ipv6:
+                entry['ipv6'] = ipv6
             if port['type'].lower() == 'wan':
                 gw = _first_ipv4(row.get('gateways'))
                 if gw:

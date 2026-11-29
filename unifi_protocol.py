@@ -332,6 +332,9 @@ def _build_port_table(dc, ports):
             # the collector's MAC: already normalized, and a port's configured "mac" wins there
             'mac': dc.data.get('macs', {}).get(ifname, '00:00:00:00:00:00'),
         }
+        ipv6 = [a.split('/')[0] for a in dc.data.get('ip', {}).get(ifname, {}).get('ipv6', [])]
+        if ipv6:
+            entry['ipv6'] = ipv6
         for k in ('rx_bytes', 'tx_bytes', 'rx_packets', 'tx_packets', 'rx_errors', 'tx_errors',
                   'rx_dropped', 'tx_dropped', 'rx_multicast'):
             if k in st:

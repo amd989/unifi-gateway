@@ -459,7 +459,7 @@ They're logged as unavailable.
 
 | Data | Endpoint | Privilege |
 |---|---|---|
-| Interfaces, MACs, IPv4, gateways, link speed, counters | `/api/interfaces/overview/interfaces_info/1` | Status: Interfaces |
+| Interfaces, MACs, IPv4 and global IPv6 addresses, gateways, link speed, counters | `/api/interfaces/overview/interfaces_info/1` | Status: Interfaces |
 | WAN latency (dpinger) | `/api/routes/gateway/status` | System: Gateways |
 | Neighbors | `/api/diagnostics/interface/get_arp` | Diagnostics: ARP Table |
 | DHCP leases (Kea / Dnsmasq / ISC plugin) | `/api/kea/leases4/search`, `/api/dnsmasq/leases/search`, `/api/dhcpv4/leases/search_lease` | Services: DHCP: Kea(v4) / Services: Dnsmasq DNS/DHCP: Settings / the ISC DHCPv4 leases page |
