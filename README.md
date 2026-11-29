@@ -339,8 +339,32 @@ Gateway Lite:
 2. Delete the `unifi-gateway-data` volume (Dokploy: the service's volumes; Compose: `docker compose down -v`).
 3. Set `UNIFI_GW_MODEL=uxg` and deploy again.
 4. Adopt the new Gateway Lite in the controller (step 5).
+5. Check that the controller didn't create a second WAN network (see below).
 
 Network settings such as DHCP ranges are stored in the controller, not in the gateway.
+
+**Duplicate WAN network after switching models.** Seen with UniFi Network 10.6.109 on UniFi OS Server: forgetting
+the USG leaves its WAN network ("Internet 1") behind, and adopting the Gateway Lite creates a second one in the same
+WAN group. The gateway works and reports data, but the dashboard shows nothing about it and the Internet page is
+missing: `/proxy/network/v2/api/site/default/aggregated-dashboard` and `.../wan/enriched-configuration` return
+HTTP 500, and `.../wan/load-balancing/status` lists "Internet 1" twice. The controller refuses to delete or edit
+either network (`api.err.NoDelete`, `api.err.NoEdit`), so remove the stale one in its database. Back up the
+controller first (Settings → Control Plane → Backups), then on the UniFi OS Server host:
+
+```bash
+cd /
+sudo -u uosserver podman exec -it uosserver mongo --port 27117 ace    # or mongosh
+```
+
+```js
+db.networkconf.find({purpose: "wan"}, {name: 1, wan_networkgroup: 1, routing_table_id: 1})
+// two entries in the same wan_networkgroup: the old one (created when the USG was adopted) has no
+// routing_table_id, the Gateway Lite's has one. Delete only the old one:
+db.networkconf.deleteOne({_id: ObjectId("<id of the old entry>")})
+```
+
+Then restart UniFi OS Server (`sudo -u uosserver podman restart uosserver`). Restoring a controller backup from before
+the first adoption and adopting again also works, but loses all later controller changes.
 
 To check the key before deploying, from the Docker host:
 
@@ -405,6 +429,7 @@ WAN IP, throughput, latency and clients within a minute.
 
 | Symptom | Cause |
 |---|---|
+| Gateway Lite adopted and reporting, but the dashboard shows nothing about the gateway and there's no Internet page | a duplicate WAN network left over from a previous model: see "Duplicate WAN network after switching models" in [Choosing the emulated model](#choosing-the-emulated-model) |
 | still shows as a USG after setting `UNIFI_GW_MODEL=uxg` | check the first log line, `unifi-gateway build <sha>, emulating …`. If it says `UGW3` or doesn't appear, the old image or compose file is still in use: redeploy (or update a pasted compose file). If it says `UXG`, the controller still has the adopted USG record for this MAC: forget it and delete the volume (see [Choosing the emulated model](#choosing-the-emulated-model)) |
 | the WAN1 panel shows your LAN IP and MAC, or the log warns `The WAN port is eth0, but the controller expects …` | the port layout doesn't match the model: the USG expects the WAN on `eth0`, the Gateway Lite on `eth1`. The default layouts follow `UNIFI_GW_MODEL` by themselves; if you set `UNIFI_GW_PORTS`, put the WAN on the port the model expects |
 | `Using platform collector: linux`, then `No [gateway] ports configured` | Dokploy deployed `./docker-compose.yml` instead of `./docker-compose.opnsense.yml`: fix the Compose Path (step 4) |
