@@ -267,10 +267,11 @@ class OPNsenseApiCollector(BaseCollector):
 
     def _interfaces(self, force=False):
         if force or time.time() - self._ifrows_time > self.IFINFO_TTL:
+            # Count failed attempts too: one try per cycle, not one per lookup while OPNsense is unreachable
+            self._ifrows_time = time.time()
             resp = self._safe_get('/api/interfaces/overview/interfaces_info/1')
             if resp is not None:
                 self._ifrows = _rows(resp)
-                self._ifrows_time = time.time()
         return self._ifrows
 
     def _row_for(self, realif):

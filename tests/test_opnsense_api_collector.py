@@ -495,3 +495,14 @@ class TestIpv6:
         payload = json.loads(unifi_protocol._create_complete_inform(cfg, dc))
         wan = [p for p in payload['port_table'] if p['is_uplink']][0]
         assert wan['ipv6'] == ['2a02:1:2:3::84']
+
+
+class TestUnreachable:
+
+    def test_one_interfaces_call_per_cycle_when_down(self, api_config, fake_api):
+        c = create_collector(api_config)
+        fake_api.responses.clear()
+        fake_api.calls.clear()
+        c._ifrows_time -= 60   # last successful call was a while ago, as in a real outage
+        c.update()
+        assert fake_api.calls.count('/api/interfaces/overview/interfaces_info/1') == 1

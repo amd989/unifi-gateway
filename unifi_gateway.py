@@ -307,6 +307,9 @@ class UnifiGateway(Daemon):
                     'Received %s from controller', response.get('_type', 'unknown')
                 )
                 self._handle_response(response)
+            except OSError as e:  # URLError, connection reset, timeout: transient, no traceback needed
+                self.interval = min(self.interval * 2, 60)
+                logger.warning('Controller not reachable (%s), retrying in %ds', e, self.interval)
             except Exception as e:
                 logger.error('Error in inform loop: %s', e, exc_info=True)
                 self.interval = min(self.interval * 2, 60)
