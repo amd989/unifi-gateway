@@ -248,8 +248,13 @@ services:
     environment:
       # OPNsense API (System > Access > Users > API keys)
       OPNSENSE_API_URL: ${OPNSENSE_API_URL:?OPNSENSE_API_URL is required}
-      OPNSENSE_API_KEY: ${OPNSENSE_API_KEY:?OPNSENSE_API_KEY is required}
-      OPNSENSE_API_SECRET: ${OPNSENSE_API_SECRET:?OPNSENSE_API_SECRET is required}
+      # Either the apikey.txt OPNsense downloaded, mounted below (preferred: keeps the secret out of the
+      # environment), or the key and secret themselves
+      OPNSENSE_API_KEY_FILE: ${OPNSENSE_API_KEY_FILE:-}
+      OPNSENSE_API_KEY: ${OPNSENSE_API_KEY:-}
+      OPNSENSE_API_SECRET: ${OPNSENSE_API_SECRET:-}
+      # OPNsense's self-signed certificate: pin its SHA-256 fingerprint (README, step 3)
+      OPNSENSE_CERT_SHA256: ${OPNSENSE_CERT_SHA256:-}
       OPNSENSE_VERIFY_SSL: ${OPNSENSE_VERIFY_SSL:-true}
       OPNSENSE_DHCP_BACKEND: ${OPNSENSE_DHCP_BACKEND:-auto}
       OPNSENSE_WAN_GATEWAY: ${OPNSENSE_WAN_GATEWAY:-}
@@ -273,9 +278,12 @@ services:
       UNIFI_GW_CONFIG: /data/unifi-gateway.conf
     volumes:
       - unifi-gateway-data:/data
-      # Optional, to verify OPNsense's self-signed certificate (set OPNSENSE_VERIFY_SSL=/certs/opnsense.pem).
-      # Dokploy: add the cert as a file mount and mount it from ../files:
-      # - ../files/opnsense.pem:/certs/opnsense.pem:ro
+      # The API key file (set OPNSENSE_API_KEY_FILE=/run/secrets/opnsense-apikey.txt).
+      # Dokploy: add it as a file mount and mount it from ../files instead of ./
+      # - ./apikey.txt:/run/secrets/opnsense-apikey.txt:ro
+      # Optional, instead of OPNSENSE_CERT_SHA256: verify against the exported certificate
+      # (set OPNSENSE_VERIFY_SSL=/certs/opnsense.pem)
+      # - ./opnsense.pem:/certs/opnsense.pem:ro
 
 volumes:
   unifi-gateway-data:
@@ -283,18 +291,19 @@ volumes:
 
 ### 3. The environment variables
 
-Only four are required. This is the content for Dokploy's **Environment** tab or a `.env` file next to
-the compose file:
+Only the URLs, the API key and the certificate fingerprint are needed. This is the content for Dokploy's
+**Environment** tab or a `.env` file next to the compose file:
 
 ```bash
 OPNSENSE_API_URL=https://192.168.1.1
-OPNSENSE_API_KEY=<key from apikey.txt>
-OPNSENSE_API_SECRET=<secret from apikey.txt>
+# the apikey.txt from step 1, mounted read-only (uncomment its line under volumes: in the compose file)
+OPNSENSE_API_KEY_FILE=/run/secrets/opnsense-apikey.txt
+OPNSENSE_CERT_SHA256=<fingerprint, see the certificate note below>
 UNIFI_ADOPT_URL=http://192.168.1.10:8080/inform
 
 # Optional
+# OPNSENSE_API_KEY=<key>             # instead of OPNSENSE_API_KEY_FILE, with OPNSENSE_API_SECRET=<secret>
 # UNIFI_GW_MODEL=uxg                 # emulate a Gateway Lite instead of a USG, see below
-# OPNSENSE_VERIFY_SSL=false          # see the certificate note below
 # OPNSENSE_DHCP_BACKEND=kea          # auto (default), kea, dnsmasq, isc, none
 # OPNSENSE_WAN_GATEWAY=WAN_DHCP      # gateway name whose latency is reported
 # UNIFI_GW_PORTS='[{"ifname":"eth0","name":"WAN","type":"wan","realif":"wan"},{"ifname":"eth1","name":"LAN","type":"lan","realif":"lan"},{"ifname":"eth2","name":"IOT","type":"lan2","realif":"opt1"}]'
@@ -310,10 +319,22 @@ UNIFI_ADOPT_URL=http://192.168.1.10:8080/inform
 - **LAN IP and MAC:** if you don't set them, they're read from OPNsense's first LAN port at start. The controller
   identifies the gateway by that MAC.
 - **HTTPS certificate:** OPNsense's web GUI uses a self-signed certificate by default, which fails the default
-  `OPNSENSE_VERIFY_SSL=true`. Either export the certificate (**System → Trust → Certificates**, the one selected
-  under **System → Settings → Administration**), mount it (see the commented line in the compose file) and set
-  `OPNSENSE_VERIFY_SSL=/certs/opnsense.pem`, or set `OPNSENSE_VERIFY_SSL=false`. With the certificate, the host in
-  `OPNSENSE_API_URL` must match it, which usually means the router's hostname rather than its IP.
+  `OPNSENSE_VERIFY_SSL=true`. Pin it instead: from the Docker host, run
+
+  ```bash
+  openssl s_client -connect 192.168.1.1:443 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+  ```
+
+  and set `OPNSENSE_CERT_SHA256` to the fingerprint it prints (the whole line, or just the hex, colons or not). The emulator then talks only to a
+  server with exactly that certificate, checked before the API key is sent, and the IP in the URL doesn't have to
+  match the certificate. Replace it when the certificate changes (the log says `does not match the pinned
+  SHA-256 fingerprint`). Alternatives: export the certificate (**System → Trust → Certificates**), mount it and set
+  `OPNSENSE_VERIFY_SSL=/certs/opnsense.pem` (the host in the URL must then match it), or `OPNSENSE_VERIFY_SSL=false`,
+  which logs a warning because anyone between the Docker host and the router could read the key.
+- **Plain HTTP** (`http://` in `OPNSENSE_API_URL`) is refused, since the key would cross the network unencrypted.
+  Set `OPNSENSE_ALLOW_HTTP=true` only if that link is protected some other way.
+- **Redirects** to another host or port are refused rather than followed, so the key is never sent to a second
+  server. If the log says `refused redirect`, put the final address in `OPNSENSE_API_URL`.
 - Any `[opnsense]` option from the [reference](#opnsense-api-reference) that isn't in the compose file can be
   added as an extra line under `environment:`.
 
@@ -433,10 +454,16 @@ WAN IP, throughput, latency and clients within a minute.
 | still shows as a USG after setting `UNIFI_GW_MODEL=uxg` | check the first log line, `unifi-gateway build <sha>, emulating …`. If it says `UGW3` or doesn't appear, the old image or compose file is still in use: redeploy (or update a pasted compose file). If it says `UXG`, the controller still has the adopted USG record for this MAC: forget it and delete the volume (see [Choosing the emulated model](#choosing-the-emulated-model)) |
 | the WAN1 panel shows your LAN IP and MAC, or the log warns `The WAN port is eth0, but the controller expects …` | the port layout doesn't match the model: the USG expects the WAN on `eth0`, the Gateway Lite on `eth1`. The default layouts follow `UNIFI_GW_MODEL` by themselves; if you set `UNIFI_GW_PORTS`, put the WAN on the port the model expects |
 | `Using platform collector: linux`, then `No [gateway] ports configured` | Dokploy deployed `./docker-compose.yml` instead of `./docker-compose.opnsense.yml`: fix the Compose Path (step 4) |
-| deploy fails: `required variable … is missing a value` | one of the four required variables isn't set (step 3) |
+| deploy fails: `required variable … is missing a value` | `OPNSENSE_API_URL` or `UNIFI_ADOPT_URL` isn't set (step 3) |
 | `HTTP 401 - check api_key/api_secret` | wrong key or secret |
 | `HTTP 403 - the API user lacks the privilege` | add the privilege for the endpoint named in the log (step 1) |
 | `CERTIFICATE_VERIFY_FAILED` / hostname mismatch | see the certificate note in step 3 |
+| `does not match the pinned SHA-256 fingerprint` | OPNsense's certificate changed (renewed or replaced): get the new fingerprint (step 3) |
+| `is plain http` at start | use `https://`, or see the plain HTTP note in step 3 |
+| `refused redirect` | `OPNSENSE_API_URL` points at an address that redirects elsewhere: use the final one |
+| `OPNsense API key and secret are required` / `is not an OPNsense API key file` | the key file isn't mounted at `OPNSENSE_API_KEY_FILE`, or it isn't the `apikey.txt` from step 1 |
+| `No answer from the router API for over 90s` (or `… yet`): `reporting its links as down` | OPNsense isn't reachable; the controller shows the gateway's ports down until it is. Clients and the last addresses are kept |
+| `LAN MAC not known yet` at first start | OPNsense wasn't reachable yet; adoption waits for it instead of adopting a zero MAC |
 | `timed out` / `Connection refused` to OPNsense | wrong URL or port, or a firewall rule between the Docker host and the GUI |
 | `Could not determine MAC for eth0 (…)` | a `realif` in `UNIFI_GW_PORTS` doesn't match a device or identifier from Interfaces → Overview |
 | `Authentication failed -- wrong authkey or device removed from controller?`, or inform errors after you removed the device in the controller | adoption state is stale: delete the `unifi-gateway-data` volume (Dokploy: the service's volumes; Compose: `docker compose down -v`) and deploy again to re-adopt. All other settings come from the environment, so nothing else is lost |
@@ -462,7 +489,8 @@ They're logged as unavailable.
 | Interfaces, MACs, IPv4 and global IPv6 addresses, gateways, link speed, counters | `/api/interfaces/overview/interfaces_info/1` | Status: Interfaces |
 | WAN latency (dpinger) | `/api/routes/gateway/status` | System: Gateways |
 | Neighbors | `/api/diagnostics/interface/get_arp` | Diagnostics: ARP Table |
-| DHCP leases (Kea / Dnsmasq / ISC plugin) | `/api/kea/leases4/search`, `/api/dnsmasq/leases/search`, `/api/dhcpv4/leases/search_lease` | Services: DHCP: Kea(v4) / Services: Dnsmasq DNS/DHCP: Settings / the ISC DHCPv4 leases page |
+| DHCP leases (Kea / Dnsmasq / ISC plugin) | `/api/kea/leases4/search`, `/api/dnsmasq/leases/search`, `/api/dhcpv4/leases/search_lease` (or `searchLease` on older releases) | Services: DHCP: Kea(v4) / Services: Dnsmasq DNS/DHCP: Settings / the ISC DHCPv4 leases page |
+| Client names from Kea reservations, for leases without a hostname (every 5 min) | `/api/kea/dhcpv4/search_reservation` | Services: DHCP: Kea(v4) |
 | Uptime, memory, hostname | `/api/diagnostics/system/system_time`, `system_resources`, `system_information` | Lobby: Dashboard |
 | CPU (sampled every `cpu_interval`, default 60 s) | `/api/diagnostics/activity/get_activity` | Diagnostics: System Activity |
 
@@ -475,10 +503,13 @@ Options go in an `[opnsense]` section (see `conf/unifi-gateway.opnsense.sample.c
 | Key | Env | Default | Description |
 |---|---|---|---|
 | `api_url` | `OPNSENSE_API_URL` | *(required)* | e.g. `https://192.168.1.1` |
-| `api_key` / `api_secret` | `OPNSENSE_API_KEY` / `OPNSENSE_API_SECRET` | *(required)* | API key pair |
-| `api_secret_file` | `OPNSENSE_API_SECRET_FILE` | | Read the secret from a file (Docker secrets) |
-| `verify_ssl` | `OPNSENSE_VERIFY_SSL` | `true` | `true`, `false`, or a path to a CA/cert file (for the self-signed GUI cert) |
-| `timeout` | | `10` | HTTP timeout in seconds |
+| `api_key_file` | `OPNSENSE_API_KEY_FILE` | | The `apikey.txt` OPNsense downloads (`key=` and `secret=` lines) |
+| `api_key` / `api_secret` | `OPNSENSE_API_KEY` / `OPNSENSE_API_SECRET` | | API key pair, instead of `api_key_file` |
+| `api_secret_file` | `OPNSENSE_API_SECRET_FILE` | | Read the secret alone from a file (Docker secrets), with `api_key` |
+| `cert_sha256` | `OPNSENSE_CERT_SHA256` | | SHA-256 fingerprint of OPNsense's certificate: trust exactly that one (for the self-signed GUI cert) |
+| `verify_ssl` | `OPNSENSE_VERIFY_SSL` | `true` | `true`, `false` (logs a warning), or a path to a CA/cert file. Ignored when `cert_sha256` is set |
+| `allow_http` | `OPNSENSE_ALLOW_HTTP` | `false` | Accept an `http://` URL (the key is then sent unencrypted) |
+| `timeout` | `OPNSENSE_TIMEOUT` | `10` | HTTP timeout in seconds. After a connection failure the rest of that cycle's calls are skipped |
 | `dhcp_backend` | `OPNSENSE_DHCP_BACKEND` | `auto` | `auto`, `kea`, `dnsmasq`, `isc`, `none` |
 | `wan_gateway` | `OPNSENSE_WAN_GATEWAY` | *(WAN's gateway)* | Gateway name whose dpinger delay is the reported latency |
 | `latency_source` | | `gateway` | `gateway` (dpinger) or `ping` (from the container) |

@@ -12,8 +12,13 @@ services:
     environment:
       # OPNsense API (System > Access > Users > API keys)
       OPNSENSE_API_URL: ${OPNSENSE_API_URL:?OPNSENSE_API_URL is required}
-      OPNSENSE_API_KEY: ${OPNSENSE_API_KEY:?OPNSENSE_API_KEY is required}
-      OPNSENSE_API_SECRET: ${OPNSENSE_API_SECRET:?OPNSENSE_API_SECRET is required}
+      # Either the apikey.txt OPNsense downloaded, mounted below (preferred: keeps the secret out of the
+      # environment), or the key and secret themselves
+      OPNSENSE_API_KEY_FILE: ${OPNSENSE_API_KEY_FILE:-}
+      OPNSENSE_API_KEY: ${OPNSENSE_API_KEY:-}
+      OPNSENSE_API_SECRET: ${OPNSENSE_API_SECRET:-}
+      # OPNsense's self-signed certificate: pin its SHA-256 fingerprint (README, step 3)
+      OPNSENSE_CERT_SHA256: ${OPNSENSE_CERT_SHA256:-}
       OPNSENSE_VERIFY_SSL: ${OPNSENSE_VERIFY_SSL:-true}
       OPNSENSE_DHCP_BACKEND: ${OPNSENSE_DHCP_BACKEND:-auto}
       OPNSENSE_WAN_GATEWAY: ${OPNSENSE_WAN_GATEWAY:-}
@@ -37,9 +42,12 @@ services:
       UNIFI_GW_CONFIG: /data/unifi-gateway.conf
     volumes:
       - unifi-gateway-data:/data
-      # Optional, to verify OPNsense's self-signed certificate (set OPNSENSE_VERIFY_SSL=/certs/opnsense.pem).
-      # Dokploy: add the cert as a file mount and mount it from ../files:
-      # - ../files/opnsense.pem:/certs/opnsense.pem:ro
+      # The API key file (set OPNSENSE_API_KEY_FILE=/run/secrets/opnsense-apikey.txt).
+      # Dokploy: add it as a file mount and mount it from ../files instead of ./
+      # - ./apikey.txt:/run/secrets/opnsense-apikey.txt:ro
+      # Optional, instead of OPNSENSE_CERT_SHA256: verify against the exported certificate
+      # (set OPNSENSE_VERIFY_SSL=/certs/opnsense.pem)
+      # - ./opnsense.pem:/certs/opnsense.pem:ro
 
 volumes:
   unifi-gateway-data:

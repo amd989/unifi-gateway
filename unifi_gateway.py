@@ -17,6 +17,7 @@ import urllib.request
 import urllib.error
 
 from collectors import create_collector
+from collectors.remote import RemoteCollector, is_real_mac
 from daemon import Daemon
 from provisioners.openwrt_dhcp import DhcpSyncError, OpenWrtDhcpSync
 from unifi_protocol import (
@@ -107,13 +108,16 @@ MODEL_ALIASES = {
 }
 
 
-def apply_model_preset(config, name):
+def apply_model_preset(config, name, environ=None):
     key = MODEL_ALIASES.get(name.strip().lower())
     if key is None:
         logger.error('Unknown UNIFI_GW_MODEL %r (use: usg, uxg); ignoring it', name)
         return
     preset = MODEL_PRESETS[key]
-    model_changed = config.get('gateway', 'device', fallback='') != preset['device']
+    # UNIFI_GW_DEVICE, applied after this, wins over the preset: compare with what will actually be used,
+    # or that override would look like a model change (and reset the firmware) on every start
+    device = (environ or {}).get('UNIFI_GW_DEVICE', '').strip() or preset['device']
+    model_changed = config.get('gateway', 'device', fallback='') != device
     config.set('gateway', 'device', preset['device'])
     config.set('gateway', 'device_display', preset['device_display'])
     # Keep a firmware version the controller upgraded us to; only reset it when the model changes
@@ -121,7 +125,7 @@ def apply_model_preset(config, name):
         config.set('gateway', 'firmware', preset['firmware'])
     if model_changed and config.getboolean('gateway', 'is_adopted', fallback=False):
         logger.warning('Emulated model changed to %s while adopted: forget the device in the controller '
-                       'and adopt it again (delete the adoption state)', preset['device'])
+                       'and adopt it again (delete the adoption state)', device)
 
 
 def apply_env_config(config, environ=None):
@@ -134,7 +138,7 @@ def apply_env_config(config, environ=None):
                 config.set(section, key, value)
     model = environ.get('UNIFI_GW_MODEL', '').strip()
     if model:
-        apply_model_preset(config, model)
+        apply_model_preset(config, model, environ)
     for name, (section, key) in ENV_CONFIG_KEYS.items():
         value = environ.get('UNIFI_GW_' + name)
         if value is not None and value.strip() != '':
@@ -465,9 +469,26 @@ class UnifiGateway(Daemon):
     def quit(self):
         self.running = False
 
+    def _wait_for_lan_mac(self):
+        """The inform header carries the LAN MAC. A remote collector learns it from the router, which may
+        not be reachable yet: wait for it rather than adopt as 00:00:00:00:00:00 (or crash)."""
+        if not isinstance(self.datacollector, RemoteCollector):
+            return True  # local collectors read lan_mac from the config, as before
+        delay = 5
+        while self.running:
+            if is_real_mac(self.config.get('gateway', 'lan_mac', fallback='')):
+                return True
+            logger.warning('LAN MAC not known yet (router API unreachable?), retrying in %ds', delay)
+            self._stop.wait(delay)
+            delay = min(delay * 2, 60)
+            self.datacollector.update()
+        return False
+
     def set_adopt(self, url, key):
         if self.datacollector is None:
             self._init_collector()
+        if not self._wait_for_lan_mac():
+            return
         self.config.set('gateway', 'url', url)
         if key:
             self.config.set('gateway', 'key', key)

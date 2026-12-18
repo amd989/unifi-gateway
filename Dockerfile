@@ -4,7 +4,7 @@ WORKDIR /app
 
 COPY requirements.txt .
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends gcc libc6-dev && \
+    apt-get install -y --no-install-recommends gcc libc6-dev iputils-ping && \
     pip install --no-cache-dir -r requirements.txt && \
     apt-get purge -y gcc libc6-dev && \
     apt-get autoremove -y && \
@@ -12,7 +12,7 @@ RUN apt-get update && \
 
 COPY . .
 
-# Commit the image was built from, logged at start (set by .github/workflows/docker.yml)
+# Commit the image was built from, logged at start (set by .github/workflows/release.yml)
 ARG VCS_REF=unknown
 ENV UNIFI_GW_BUILD=$VCS_REF
 

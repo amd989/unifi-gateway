@@ -20,7 +20,7 @@ from binascii import a2b_hex
 
 from tlv import UnifiTLV
 from tools import (
-    port_speed,
+    port_speed, link_up,
     mac_string_2_array, ip_string_2_array, netmask_to_cidr,
     uptime, get_hostname, get_if_table, get_network_table,
 )
@@ -128,12 +128,12 @@ def decode_inform(config, encoded_data):
 def _resolve_lan_identity(config, dc, lan_if):
     """Get LAN MAC and IP, preferring live data but falling back to config."""
     mac = dc.data.get('macs', {}).get(lan_if)
-    if not mac:
-        mac = config.get('gateway', 'lan_mac')
+    if not mac or mac == '00:00:00:00:00:00':  # a remote collector that hasn't reached the router yet
+        mac = config.get('gateway', 'lan_mac', fallback='00:00:00:00:00:00')
     ip_info = dc.data.get('ip', {}).get(lan_if, {})
     ip_addr = ip_info.get('address')
     if not ip_addr:
-        ip_addr = config.get('gateway', 'lan_ip')
+        ip_addr = config.get('gateway', 'lan_ip', fallback='0.0.0.0')
     return mac, ip_addr, ip_info
 
 
@@ -326,7 +326,7 @@ def _build_port_table(dc, ports):
             'media': port.get('media') or MEDIA_BY_SPEED.get(speed, 'GE'),
             'speed': speed,
             'full_duplex': True,
-            'up': ifname in dc.data.get('ip', {}) or bool(st),
+            'up': (ifname in dc.data.get('ip', {}) or bool(st)) and link_up(dc.data, ifname),
             'enable': True,
             'is_uplink': port['type'].lower() == 'wan',
             # the collector's MAC: already normalized, and a port's configured "mac" wins there

@@ -27,70 +27,61 @@ Endpoints used (all GET, read-only):
     /api/diagnostics/system/system_information   hostname
     /api/diagnostics/activity/get_activity       CPU (top header), polled less often
 """
-import base64
 import ipaddress
-import json
 import logging
-import os
 import re
-import ssl
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 
-import tools
-from .base import BaseCollector
+from .remote import (
+    RemoteApiError, RemoteCollector, RemoteHttpClient, config_opt, is_real_mac, normalize_fingerprint,
+    parse_bool, parse_key_file, parse_verify, read_secret, _read_file,
+)
 
 logger = logging.getLogger('unifi-gateway')
 
 SECTION = 'opnsense'
 
-
-class OPNsenseApiError(Exception):
-    def __init__(self, message, status=None):
-        super().__init__(message)
-        self.status = status
+# Kept for callers/tests that caught the old name
+OPNsenseApiError = RemoteApiError
 
 
-class OPNsenseApiClient:
-    """Minimal OPNsense API client (stdlib only)."""
+def make_client(config):
+    """The OPNsense API client from [opnsense] / OPNSENSE_* settings."""
+    def opt(key, env=None, default=None):
+        return config_opt(config, SECTION, key, env, default)
 
-    def __init__(self, url, key, secret, verify=True, timeout=10):
-        if not url:
-            raise ValueError('[opnsense] api_url (or OPNSENSE_API_URL) is required for platform opnsense-api')
-        if not key or not secret:
-            raise ValueError('[opnsense] api_key/api_secret (or OPNSENSE_API_KEY/OPNSENSE_API_SECRET) are required')
-        self.base_url = url.rstrip('/')
-        self.timeout = timeout
-        token = base64.b64encode(f'{key}:{secret}'.encode()).decode()
-        self._headers = {'Authorization': f'Basic {token}', 'Accept': 'application/json'}
-
-        if verify is False:
-            self._ssl = ssl.create_default_context()
-            self._ssl.check_hostname = False
-            self._ssl.verify_mode = ssl.CERT_NONE
-        elif isinstance(verify, str):
-            self._ssl = ssl.create_default_context(cafile=verify)
+    url = opt('api_url', 'OPNSENSE_API_URL')
+    if not url:
+        raise ValueError('[opnsense] api_url (or OPNSENSE_API_URL) is required for platform opnsense-api')
+    key = opt('api_key', 'OPNSENSE_API_KEY')
+    secret = read_secret(config, SECTION, 'api_secret', 'OPNSENSE_API_SECRET')
+    # api_key_file: the apikey.txt OPNsense downloads when the key is created (key=... / secret=... lines),
+    # or a Docker secret holding just the key (with api_secret / api_secret_file)
+    key_file = opt('api_key_file', 'OPNSENSE_API_KEY_FILE')
+    if key_file and not key:
+        text = _read_file(key_file, 'the API key file')
+        file_key, file_secret = parse_key_file(text)
+        if file_key:
+            key, secret = file_key, secret or file_secret
+        elif '=' not in text and secret:
+            key = text
         else:
-            self._ssl = ssl.create_default_context()
-
-    def get(self, path, params=None):
-        url = f'{self.base_url}/{path.lstrip("/")}'
-        if params:
-            url += '?' + urllib.parse.urlencode(params)
-        req = urllib.request.Request(url, headers=self._headers, method='GET')
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout, context=self._ssl) as resp:
-                body = resp.read()
-        except urllib.error.HTTPError as e:
-            raise OPNsenseApiError(f'GET {path}: HTTP {e.code}', status=e.code) from e
-        except (urllib.error.URLError, OSError) as e:
-            raise OPNsenseApiError(f'GET {path}: {e}') from e
-        try:
-            return json.loads(body)
-        except ValueError as e:
-            raise OPNsenseApiError(f'GET {path}: invalid JSON') from e
+            raise ValueError(f'{key_file} is not an OPNsense API key file (expected key=... and secret=... lines)')
+    if not key or not secret:
+        raise ValueError('OPNsense API key and secret are required: OPNSENSE_API_KEY_FILE (the file OPNsense '
+                         'downloads), or OPNSENSE_API_KEY with OPNSENSE_API_SECRET / OPNSENSE_API_SECRET_FILE')
+    pin_text = opt('cert_sha256', 'OPNSENSE_CERT_SHA256')
+    fingerprint = normalize_fingerprint(pin_text) if pin_text else None
+    if pin_text and not fingerprint:
+        raise ValueError('[opnsense] cert_sha256 / OPNSENSE_CERT_SHA256 is not a SHA-256 fingerprint')
+    return RemoteHttpClient(
+        url, RemoteHttpClient.basic_auth(key, secret),
+        verify=parse_verify(opt('verify_ssl', 'OPNSENSE_VERIFY_SSL', 'true')),
+        fingerprint=fingerprint,
+        timeout=float(opt('timeout', 'OPNSENSE_TIMEOUT', '10')),
+        allow_http=parse_bool(opt('allow_http', 'OPNSENSE_ALLOW_HTTP'), default=False),
+        label='OPNsense',
+    )
 
 
 # ── Parsing helpers (pure functions, easy to test) ──────────────────────────
@@ -174,113 +165,120 @@ def _rows(response):
     return []
 
 
-class OPNsenseApiCollector(BaseCollector):
+class OPNsenseApiCollector(RemoteCollector):
 
     IFINFO_TTL = 2          # seconds; one interfaces_info call per update cycle
     LEASES_TTL = 30
+    RESERVATIONS_TTL = 300
     SYSINFO_TTL = 3600
 
     def __init__(self, config):
+        self.config = config
         self.api = self._make_client(config)
         self._ifrows = []
         self._ifrows_time = 0
         self._dhcp_backend = None
         self._leases_cache = ([], 0)
+        self._reservation_names = ({}, 0)
         self._gw_status = []
         self._cpu = None
         self._cpu_time = 0
         self._boot_time = None
         self._hostname = None
         self._hostname_time = 0
-        tools.set_host_provider(uptime_fn=self._uptime, hostname_fn=self._get_hostname)
+        self._identity_error_logged = False
         super().__init__(config)
-        self._fill_lan_identity()
 
     def _fill_lan_identity(self):
         """Default lan_ip/lan_mac (the controller's identity for this gateway) to OPNsense's first LAN port."""
         lan = next((p for p in self.ports if p['type'].lower().startswith('lan')), None)
         if lan is None:
             return
-        current_mac = self.config.get('gateway', 'lan_mac', fallback='').strip().lower()
         mac = self.data.get('macs', {}).get(lan['ifname'])
-        if current_mac in ('', '00:00:00:00:00:00') and mac and mac != '00:00:00:00:00:00':
+        if not is_real_mac(self.config.get('gateway', 'lan_mac', fallback='')) and is_real_mac(mac):
             self.config.set('gateway', 'lan_mac', mac)
             logger.info('lan_mac not set, using the OPNsense %s MAC %s', lan['realif'], mac)
         ip = self.data.get('ip', {}).get(lan['ifname'], {}).get('address')
         if not self.config.get('gateway', 'lan_ip', fallback='').strip() and ip:
             self.config.set('gateway', 'lan_ip', ip)
             logger.info('lan_ip not set, using the OPNsense %s address %s', lan['realif'], ip)
-        if self.config.get('gateway', 'lan_mac', fallback='').strip().lower() in ('', '00:00:00:00:00:00'):
+        if is_real_mac(self.config.get('gateway', 'lan_mac', fallback='')):
+            self._identity_error_logged = False
+        elif not self._identity_error_logged and not self.stale:
+            # OPNsense answered but has no usable MAC for the LAN port: retrying won't help
             logger.error('Could not determine the LAN MAC from the OPNsense API; set lan_mac / UNIFI_GW_LAN_MAC')
+            self._identity_error_logged = True
 
     # ── Config / client ──────────────────────────────────────────────────
 
-    @staticmethod
-    def _opt(config, key, env=None, default=None):
-        if env and os.environ.get(env):
-            return os.environ[env]
-        if config.has_section(SECTION) and config.has_option(SECTION, key):
-            return config.get(SECTION, key)
-        return default
-
     def opt(self, key, env=None, default=None):
-        return self._opt(self.config, key, env, default)
+        return config_opt(self.config, SECTION, key, env, default)
 
     @classmethod
     def _make_client(cls, config):
-        secret = cls._opt(config, 'api_secret', 'OPNSENSE_API_SECRET')
-        secret_file = cls._opt(config, 'api_secret_file', 'OPNSENSE_API_SECRET_FILE')
-        if not secret and secret_file:
-            with open(secret_file) as f:
-                secret = f.read().strip()
-        verify_raw = str(cls._opt(config, 'verify_ssl', 'OPNSENSE_VERIFY_SSL', 'true')).strip()
-        if verify_raw.lower() in ('false', 'no', '0', 'off'):
-            verify = False
-        elif verify_raw.lower() in ('true', 'yes', '1', 'on', ''):
-            verify = True
-        else:
-            verify = verify_raw  # path to a CA bundle / the OPNsense self-signed cert
-        timeout = float(cls._opt(config, 'timeout', None, '10'))
-        return OPNsenseApiClient(
-            cls._opt(config, 'api_url', 'OPNSENSE_API_URL'),
-            cls._opt(config, 'api_key', 'OPNSENSE_API_KEY'),
-            secret, verify=verify, timeout=timeout,
-        )
+        return make_client(config)
 
     def _safe_get(self, path, params=None, quiet=False, probe=False):
         try:
             return self.api.get(path, params)
-        except OPNsenseApiError as e:
-            if probe and e.status in (403, 404):
+        except RemoteApiError as e:
+            if e.kind == 'down':
+                logger.debug('OPNsense API: %s', e)
+            elif probe and e.status in (403, 404):
                 # auto-detecting: an endpoint we're not allowed to (or can't) use just isn't the one
                 logger.debug('OPNsense API: %s (skipped while auto-detecting)', e)
             elif e.status == 401:
-                logger.error('OPNsense API: %s - check api_key/api_secret', e)
+                logger.error('OPNsense API: %s - check the API key and secret', e)
             elif e.status == 403:
                 logger.error('OPNsense API: %s - the API user lacks the privilege for this page '
                              '(see README "Deploy with Docker against OPNsense", step 1)', e)
+            elif e.kind == 'tls':
+                logger.error('OPNsense API: %s - check the certificate settings (cert_sha256 / verify_ssl)', e)
+            elif e.kind == 'redirect':
+                logger.error('OPNsense API: %s - point api_url at the final address', e)
             else:
-                (logger.debug if quiet else logger.warning)('OPNsense API: %s', e)
+                # once the outage has been reported, don't repeat it every cycle
+                (logger.debug if quiet or self._stale_logged else logger.warning)('OPNsense API: %s', e)
             return None
+
+    # ── Cycle ────────────────────────────────────────────────────────────
+
+    def _refresh(self):
+        """One round of per-cycle calls; True if OPNsense answered."""
+        self.api.begin_cycle()
+        ok = self._interfaces(force=True) is not None
+        self._refresh_uptime()
+        self._gw_status = (self._safe_get('/api/routes/gateway/status') or {}).get('items', []) or []
+        return ok
+
+    def _port_link_up(self, port):
+        row = self._row_for(port['realif'])
+        if row is None:
+            return False
+        status = str(row.get('status') or 'up').strip().lower()
+        return status not in ('down', 'no carrier', 'no_carrier')
 
     # ── Interface rows ───────────────────────────────────────────────────
 
     def _interfaces(self, force=False):
+        """Interface rows; returns None (keeping the last rows) when this round's call failed."""
         if force or time.time() - self._ifrows_time > self.IFINFO_TTL:
             # Count failed attempts too: one try per cycle, not one per lookup while OPNsense is unreachable
             self._ifrows_time = time.time()
             resp = self._safe_get('/api/interfaces/overview/interfaces_info/1')
-            if resp is not None:
-                self._ifrows = _rows(resp)
+            if resp is None:
+                return None
+            self._ifrows = _rows(resp)
         return self._ifrows
 
     def _row_for(self, realif):
         """Match a port's realif against the OPNsense device (igc0) or identifier (wan/lan/opt1)."""
         realif = str(realif).lower()
-        for row in self._interfaces():
+        rows = self._interfaces() or self._ifrows
+        for row in rows:
             if str(row.get('device', '')).lower() == realif:
                 return row
-        for row in self._interfaces():
+        for row in rows:
             if str(row.get('identifier', '')).lower() == realif:
                 return row
         return None
@@ -290,12 +288,6 @@ class OPNsenseApiCollector(BaseCollector):
         if row is None:
             logger.debug('Interface %s not found via OPNsense API', port['realif'])
         return row
-
-    def update(self):
-        self._interfaces(force=True)
-        self._refresh_uptime()
-        self._gw_status = (self._safe_get('/api/routes/gateway/status') or {}).get('items', []) or []
-        super().update()
 
     # ── Interface traffic stats ──────────────────────────────────────────
 
@@ -371,7 +363,9 @@ class OPNsenseApiCollector(BaseCollector):
             if re.fullmatch(r'[0-9a-f]{2}(?::[0-9a-f]{2}){5}', mac):
                 ret[ifname] = mac
             else:
-                logger.warning('Could not determine MAC for %s (%s) via OPNsense API', ifname, port['realif'])
+                # No rows yet means OPNsense hasn't answered (logged elsewhere); retried every cycle
+                (logger.warning if self._ifrows else logger.debug)(
+                    'Could not determine MAC for %s (%s) via OPNsense API', ifname, port['realif'])
                 ret[ifname] = '00:00:00:00:00:00'
         return ret
 
@@ -426,6 +420,7 @@ class OPNsenseApiCollector(BaseCollector):
         order = [backend] if backend != 'auto' else (
             [self._dhcp_backend] if self._dhcp_backend else ['kea', 'dnsmasq', 'isc'])
 
+        answered = False
         for name in order:
             fetch = {'kea': self._leases_kea, 'dnsmasq': self._leases_dnsmasq, 'isc': self._leases_isc}.get(name)
             if fetch is None:
@@ -434,16 +429,36 @@ class OPNsenseApiCollector(BaseCollector):
             result = fetch(probe=(backend == 'auto' and self._dhcp_backend is None))
             if result is None:
                 continue
+            answered = True
             if backend == 'auto' and not result and self._dhcp_backend is None:
                 continue  # endpoint exists but service unused: try the next one
             if self._dhcp_backend != name and result:
                 logger.info('Using OPNsense DHCP backend: %s', name)
             if result:
                 self._dhcp_backend = name
+            if name == 'kea':
+                self._add_reservation_names(result)
             self._leases_cache = (result, time.time())
             return result
-        self._leases_cache = ([], time.time())
-        return []
+        if answered:
+            self._leases_cache = ([], time.time())  # every backend answered, none has leases
+            return []
+        # A failed call is not "no clients": keep the last list and try again next cycle
+        return leases
+
+    def _first_endpoint(self, paths, probe):
+        """GET the first of several spellings of one endpoint that exists (OPNsense renamed some)."""
+        for i, path in enumerate(paths):
+            last = i == len(paths) - 1
+            try:
+                return self.api.get(path)
+            except RemoteApiError as e:
+                if e.status == 404 and not last:
+                    continue
+                if e.kind != 'down' and not (probe and e.status in (403, 404)):
+                    (logger.debug if e.status == 404 else logger.warning)('OPNsense API: %s', e)
+                return None
+        return None
 
     def _leases_kea(self, probe=False):
         resp = self._safe_get('/api/kea/leases4/search', quiet=True, probe=probe)
@@ -455,6 +470,24 @@ class OPNsenseApiCollector(BaseCollector):
                 continue
             out.append(self._lease(r.get('address'), r.get('hwaddr'), r.get('expire'), r.get('hostname')))
         return out
+
+    def _add_reservation_names(self, leases):
+        """Kea leases often carry no hostname; the reservation (static mapping) for that MAC may."""
+        names, fetched = self._reservation_names
+        if time.time() - fetched >= self.RESERVATIONS_TTL:
+            resp = self._first_endpoint(
+                ['/api/kea/dhcpv4/search_reservation', '/api/kea/dhcpv4/searchReservation'], probe=True)
+            if resp is not None:
+                names = {}
+                for r in _rows(resp):
+                    mac = str(r.get('hw_address') or '').lower()
+                    name = str(r.get('hostname') or r.get('description') or '').strip()
+                    if mac and name:
+                        names[mac] = name
+            self._reservation_names = (names, time.time())
+        for lease in leases:
+            if 'hostname' not in lease and lease['mac'] in names:
+                lease['hostname'] = names[lease['mac']]
 
     def _leases_dnsmasq(self, probe=False):
         resp = self._safe_get('/api/dnsmasq/leases/search', quiet=True, probe=probe)
@@ -469,7 +502,8 @@ class OPNsenseApiCollector(BaseCollector):
         return out
 
     def _leases_isc(self, probe=False):
-        resp = self._safe_get('/api/dhcpv4/leases/search_lease', quiet=True, probe=probe)
+        resp = self._first_endpoint(
+            ['/api/dhcpv4/leases/search_lease', '/api/dhcpv4/leases/searchLease'], probe=probe)
         if resp is None:
             return None
         out = []
@@ -560,7 +594,7 @@ class OPNsenseApiCollector(BaseCollector):
         if secs is not None:
             self._boot_time = time.time() - secs
 
-    def _uptime(self):
+    def _router_uptime(self):
         if self._boot_time is None:
             self._refresh_uptime()
         return int(time.time() - self._boot_time) if self._boot_time else 0
@@ -568,7 +602,7 @@ class OPNsenseApiCollector(BaseCollector):
     def _get_boot_time(self):
         return self._boot_time or time.time()
 
-    def _get_hostname(self):
+    def _router_hostname(self):
         if self._hostname is None or time.time() - self._hostname_time > self.SYSINFO_TTL:
             resp = self._safe_get('/api/diagnostics/system/system_information', quiet=True) or {}
             name = str(resp.get('name') or '').split('.')[0]

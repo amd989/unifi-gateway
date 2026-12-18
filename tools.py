@@ -60,6 +60,11 @@ def port_speed(data, port):
     return int(data.get('link_speeds', {}).get(port['ifname']) or 1000)
 
 
+def link_up(data, iface):
+    """Collectors that can tell (remote ones) report link state in data['link_up']; others are always up."""
+    return bool(data.get('link_up', {}).get(iface, True))
+
+
 def get_if_table(data, ports):
     ports_by_if = {d['ifname']: d for d in ports}
     if_list = [d['ifname'] for d in ports]
@@ -91,7 +96,7 @@ def get_if_table(data, ports):
             'tx_dropped': info['tx_dropped'],
             'tx_errors': info['tx_errors'],
             'tx_packets': info['tx_packets'],
-            'up': True,
+            'up': link_up(data, iface),
             'uptime': uptime(),
         }
         ipv6 = [a.split('/')[0] for a in data['ip'][iface].get('ipv6', [])]
@@ -128,13 +133,13 @@ def get_network_table(data, ports):
             ],
             'autoneg': 'true',
             'duplex': 'full',
-            'l1up': 'true',
+            'l1up': 'true' if link_up(data, iface) else 'false',
             'mac': data['macs'][iface],
             'mtu': '1500',
             'name': iface,
             'speed': str(port_speed(data, ports_by_if[iface])),
             'stats': get_net_stats(data, iface),
-            'up': 'true',
+            'up': 'true' if link_up(data, iface) else 'false',
         }
         # Global IPv6 addresses (collectors that know them, e.g. opnsense-api) follow the IPv4 one
         net_entry['addresses'] += data['ip'][iface].get('ipv6', [])

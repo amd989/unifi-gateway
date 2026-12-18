@@ -9,7 +9,7 @@ import pytest
 import tools
 import unifi_protocol
 from collectors import create_collector
-from collectors import opnsense_api
+from collectors import remote
 from collectors.opnsense_api import (
     OPNsenseApiCollector, OPNsenseApiError, parse_cpu_from_top, parse_media_speed, parse_ms, parse_uptime,
 )
@@ -84,10 +84,17 @@ class FakeApi:
         self.responses = responses
         self.calls = []
 
+        self.down = False  # simulate OPNsense unreachable (connection errors, not 404s)
+
+    def begin_cycle(self):
+        pass
+
     def get(self, path, params=None):
         self.calls.append(path)
+        if self.down:
+            raise OPNsenseApiError(f'GET {path}: connection refused', kind='connect')
         if path not in self.responses:
-            raise OPNsenseApiError(f'GET {path}: HTTP 404')
+            raise OPNsenseApiError(f'GET {path}: HTTP 404', status=404)
         return copy.deepcopy(self.responses[path])
 
 
@@ -251,7 +258,7 @@ class TestClientConfig:
         monkeypatch.setenv('OPNSENSE_VERIFY_SSL', 'false')
         client = OPNsenseApiCollector._make_client(api_config)
         assert client.base_url == 'https://fw.example:4443'
-        assert client._ssl.verify_mode == opnsense_api.ssl.CERT_NONE
+        assert client._ssl.verify_mode == remote.ssl.CERT_NONE
 
     def test_missing_credentials(self, api_config):
         api_config.remove_option('opnsense', 'api_secret')
@@ -506,3 +513,201 @@ class TestUnreachable:
         c._ifrows_time -= 60   # last successful call was a while ago, as in a real outage
         c.update()
         assert fake_api.calls.count('/api/interfaces/overview/interfaces_info/1') == 1
+
+
+def _tables(cfg, dc):
+    payload = json.loads(unifi_protocol._create_complete_inform(cfg, dc))
+    if_up = {e['name']: e['up'] for e in payload['if_table']}
+    net_up = {e['name']: e['up'] for e in payload['network_table']}
+    return payload, if_up, net_up
+
+
+class TestIdentityWhileUnreachable:
+    """A1/A2: the router may be down when the container starts."""
+
+    def test_adopted_saved_mac_used_until_router_answers(self, api_config, fake_api):
+        fake_api.down = True
+        c = create_collector(api_config)
+        assert c.data['macs']['eth1'] == '00:00:00:00:00:00'
+        payload = json.loads(unifi_protocol._create_complete_inform(api_config, c))
+        assert payload['mac'] == 'aa:bb:cc:00:00:02'       # from lan_mac, not zeros
+        fake_api.down = False
+        c.update()
+        assert c.data['macs'] == {'eth0': 'aa:bb:cc:00:00:01', 'eth1': 'aa:bb:cc:00:00:02',
+                                  'eth2': 'aa:bb:cc:00:00:02'}
+
+    def test_unadopted_without_identity_does_not_crash(self, api_config, fake_api):
+        api_config.set('gateway', 'is_adopted', 'False')
+        api_config.remove_option('gateway', 'lan_ip')
+        api_config.remove_option('gateway', 'lan_mac')
+        fake_api.down = True
+        c = create_collector(api_config)
+        json.loads(unifi_protocol._create_partial_inform(api_config, c))
+        assert not api_config.has_option('gateway', 'lan_mac')
+        fake_api.down = False
+        c.update()
+        assert api_config.get('gateway', 'lan_mac') == 'aa:bb:cc:00:00:02'
+        assert api_config.get('gateway', 'lan_ip') == '192.168.1.1'
+
+    def test_daemon_waits_for_mac_before_adopting(self, api_config, fake_api, monkeypatch):
+        import unifi_gateway
+        api_config.set('gateway', 'is_adopted', 'False')
+        api_config.remove_option('gateway', 'lan_mac')
+        fake_api.down = True
+        gw = unifi_gateway.UnifiGateway.__new__(unifi_gateway.UnifiGateway)
+        gw.config, gw.running = api_config, True
+        gw.datacollector = create_collector(api_config)
+        waits = []
+
+        class Stop:
+            def wait(self, seconds):
+                waits.append(seconds)
+                if len(waits) == 2:
+                    fake_api.down = False   # router comes back during the second wait
+
+        gw._stop = Stop()
+        assert gw._wait_for_lan_mac() is True
+        assert waits == [5, 10]
+        assert api_config.get('gateway', 'lan_mac') == 'aa:bb:cc:00:00:02'
+
+
+class TestLinkState:
+
+    def test_no_carrier_reported_down(self, api_config, fake_api):
+        """D: a WAN without carrier must not show as up."""
+        fake_api.responses['/api/interfaces/overview/interfaces_info/1']['rows'][0]['status'] = 'no carrier'
+        c = create_collector(api_config)
+        payload, if_up, net_up = _tables(api_config, c)
+        assert if_up == {'eth0': False, 'eth1': True, 'eth2': True}
+        assert net_up['eth0'] == 'false' and net_up['eth1'] == 'true'
+
+    def test_stale_data_reported_down_then_recovers(self, api_config, fake_api, monkeypatch):
+        """C: once OPNsense has been silent for STALE_AFTER, links go down and rates/latency drop to 0."""
+        c = create_collector(api_config)
+        assert all(c.data['link_up'].values())
+        fake_api.down = True
+        c._last_ok -= c.STALE_AFTER + 1
+        c.update()
+        assert c.data['link_up'] == {'eth0': False, 'eth1': False, 'eth2': False}
+        assert c.data['latency'] == 0
+        assert all(i['rx_bps'] == 0 and i['tx_bps'] == 0 for i in c.data['ifstat'].values())
+        payload, if_up, _ = _tables(api_config, c)
+        assert not any(if_up.values())
+        fake_api.down = False
+        c.update()
+        assert all(c.data['link_up'].values())
+        assert c.data['latency'] == 12.3   # measured again right away
+
+    def test_short_outage_not_reported_down(self, api_config, fake_api):
+        c = create_collector(api_config)
+        fake_api.down = True
+        c.update()
+        assert all(c.data['link_up'].values())
+
+
+class TestLeasesKeptOnFailure:
+
+    def test_failed_call_keeps_last_leases(self, api_config, fake_api):
+        """E: one failed lease call is not "all clients left"."""
+        c = create_collector(api_config)
+        before = c.data['dhcp_leases']
+        assert len(before) == 2
+        c._leases_cache = (before, 0)          # due for a refresh
+        fake_api.down = True
+        c.update()
+        assert c.data['dhcp_leases'] == before
+        fake_api.down = False
+        c.update()
+        assert c.data['dhcp_leases'] == before
+
+    def test_empty_answer_clears_leases(self, api_config, fake_api):
+        c = create_collector(api_config)
+        fake_api.responses['/api/kea/leases4/search'] = {'rows': []}
+        c._leases_cache = (c.data['dhcp_leases'], 0)
+        c.update()
+        assert c.data['dhcp_leases'] == []
+
+
+class TestDhcpEndpoints:
+
+    def test_isc_old_spelling(self, api_config, fake_api):
+        del fake_api.responses['/api/kea/leases4/search']
+        fake_api.responses['/api/dhcpv4/leases/searchLease'] = {'rows': [
+            {'address': '192.168.1.70', 'mac': '11:22:33:44:55:aa', 'ends': '2026/12/18 10:00:00',
+             'hostname': 'tv', 'state': 'active'}]}
+        c = create_collector(api_config)
+        assert [lease['ip'] for lease in c.data['dhcp_leases']] == ['192.168.1.70']
+        assert c._dhcp_backend == 'isc'
+
+    def test_kea_reservation_names(self, api_config, fake_api):
+        fake_api.responses['/api/kea/dhcpv4/search_reservation'] = {'rows': [
+            {'hw_address': '11:22:33:44:55:66', 'ip_address': '192.168.1.50', 'hostname': '',
+             'description': 'Office laptop'},
+            {'hw_address': '11:22:33:44:55:99', 'ip_address': '192.168.1.61', 'hostname': 'reserved-phone'},
+        ]}
+        c = create_collector(api_config)
+        names = {lease['mac']: lease.get('hostname') for lease in c.data['dhcp_leases']}
+        # the lease's own hostname wins; the reservation fills only what's missing
+        assert names == {'11:22:33:44:55:66': 'laptop', '11:22:33:44:55:99': 'phone'}
+        fake_api.responses['/api/kea/leases4/search']['rows'][0]['hostname'] = ''
+        c._leases_cache = ([], 0)
+        c.update()
+        names = {lease['mac']: lease.get('hostname') for lease in c.data['dhcp_leases']}
+        assert names['11:22:33:44:55:66'] == 'Office laptop'
+
+
+class TestCredentials:
+
+    def test_key_file(self, api_config, tmp_path):
+        key_file = tmp_path / 'apikey.txt'
+        key_file.write_text('key=KEY123\nsecret=SEC/456=\n')
+        api_config.remove_option('opnsense', 'api_key')
+        api_config.remove_option('opnsense', 'api_secret')
+        api_config.set('opnsense', 'api_key_file', str(key_file))
+        client = OPNsenseApiCollector._make_client(api_config)
+        assert client._headers['Authorization'] == remote.RemoteHttpClient.basic_auth('KEY123', 'SEC/456=')
+
+    def test_not_a_key_file(self, api_config, tmp_path):
+        bad = tmp_path / 'apikey.txt'
+        bad.write_text('hello')
+        api_config.remove_option('opnsense', 'api_key')
+        api_config.remove_option('opnsense', 'api_secret')
+        api_config.set('opnsense', 'api_key_file', str(bad))
+        with pytest.raises(ValueError, match='not an OPNsense API key file'):
+            OPNsenseApiCollector._make_client(api_config)
+
+    def test_bad_pin_rejected(self, api_config):
+        api_config.set('opnsense', 'cert_sha256', 'abc')
+        with pytest.raises(ValueError, match='cert_sha256'):
+            OPNsenseApiCollector._make_client(api_config)
+
+    def test_http_url_rejected(self, api_config, monkeypatch):
+        monkeypatch.setenv('OPNSENSE_API_URL', 'http://192.168.1.1')
+        with pytest.raises(ValueError, match='plain http'):
+            OPNsenseApiCollector._make_client(api_config)
+        monkeypatch.setenv('OPNSENSE_ALLOW_HTTP', 'true')
+        assert OPNsenseApiCollector._make_client(api_config).base_url == 'http://192.168.1.1'
+
+    def test_key_only_secret_files(self, api_config, tmp_path):
+        (tmp_path / 'key').write_text('KEY123\n')
+        (tmp_path / 'secret').write_text('SEC\n')
+        api_config.remove_option('opnsense', 'api_key')
+        api_config.remove_option('opnsense', 'api_secret')
+        api_config.set('opnsense', 'api_key_file', str(tmp_path / 'key'))
+        api_config.set('opnsense', 'api_secret_file', str(tmp_path / 'secret'))
+        client = OPNsenseApiCollector._make_client(api_config)
+        assert client._headers['Authorization'] == remote.RemoteHttpClient.basic_auth('KEY123', 'SEC')
+
+class TestModelPresetWithDeviceOverride:
+
+    def test_device_override_keeps_upgraded_firmware(self):
+        """F: UNIFI_GW_MODEL plus UNIFI_GW_DEVICE must not reset the firmware on every start."""
+        import unifi_gateway
+        env = {'UNIFI_GW_MODEL': 'uxg', 'UNIFI_GW_DEVICE': 'UXGB'}
+        cfg = configparser.RawConfigParser()
+        unifi_gateway.apply_env_config(cfg, environ=env)
+        assert cfg.get('gateway', 'device') == 'UXGB'
+        cfg.set('gateway', 'firmware', '6.1.2.99999')    # the controller upgraded us
+        cfg.set('gateway', 'is_adopted', 'True')
+        unifi_gateway.apply_env_config(cfg, environ=env)  # next start
+        assert cfg.get('gateway', 'firmware') == '6.1.2.99999'
