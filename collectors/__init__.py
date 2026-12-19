@@ -26,6 +26,9 @@ def create_collector(config):
     if platform_name in ('opnsense-api', 'opnsense_api'):
         from .opnsense_api import OPNsenseApiCollector
         return OPNsenseApiCollector(config)
+    if platform_name == 'routeros':
+        from .routeros import RouterOSCollector
+        return RouterOSCollector(config)
     if platform_name == 'opnsense':
         from .opnsense import OPNSenseCollector
         return OPNSenseCollector(config)
