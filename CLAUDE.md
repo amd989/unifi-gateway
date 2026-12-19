@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is a Python 3 daemon that emulates a Ubiquiti UniFi Gateway (UGW3) to a UniFi Controller. It allows non-Ubiquiti routers (OpenWRT, OPNSense, pfSense, etc.) to report network stats to the UniFi Controller UI.
+This is a Python 3 daemon that emulates a Ubiquiti UniFi gateway (Gateway Lite, `UXG`, by default; the USG, `UGW3`, is deprecated) to a UniFi Controller. It allows non-Ubiquiti routers (OpenWRT, OPNSense, pfSense, etc.) to report network stats to the UniFi Controller UI.
 
 Inspired by [stephanlascar/unifi-gateway](https://github.com/stephanlascar/unifi-gateway) and [qvr/unifi-gateway](https://github.com/qvr/unifi-gateway).
 
@@ -57,7 +57,7 @@ The codebase uses psutil for cross-platform data collection (Linux + FreeBSD). T
 
 **Config:** `conf/unifi-gateway.conf` — INI format with `[global]`, `[gateway]`, and `[provisioned]` sections. The `ports` field maps emulated UniFi interface names (`eth0`/`eth1`/`eth2`) to real system interfaces via `realif`. Config is modified at runtime by controller responses and saved back. Optional keys: `hostname`, `dhcp_lease_file`, `dhcp_lease_format`, `ping_target`, `speedtest_file`, `platform`, `extra_inform` (JSON merged into the inform).
 
-**UniFi OS gateway models:** `device` values not starting with `UGW` (e.g. `UXG` = Gateway Lite) make `_create_complete_inform` add `port_table` (built from `ports` with live counters) and `udapi_version.versionDetail` (`UDAPI_VERSION_DETAIL`). The controller then provisions udapi config instead of the USG config. See the README section "Emulating a Gateway Lite".
+**UniFi OS gateway models:** `device` values not starting with `UGW` (e.g. `UXG` = Gateway Lite) make `_create_complete_inform` add `port_table` (built from `ports` with live counters) and `udapi_version.versionDetail` (`UDAPI_VERSION_DETAIL`). The controller then provisions udapi config instead of the USG config. See the README section "How the Gateway Lite emulation works".
 
 **Environment variables:** `UNIFI_GW_CONFIG` (config path), `UNIFI_GW_LOG_LEVEL` (DEBUG/INFO/WARNING/ERROR), `UNIFI_GW_LOG_FILE` (log to file). `UNIFI_GW_<KEY>` overrides deployment keys (`ENV_CONFIG_KEYS` in `unifi_gateway.py`: platform, ports, lan_ip, lan_mac, …) via `apply_env_config()`, which also fills `CONFIG_DEFAULTS` so a container runs without a config file (`docker-compose.opnsense.yml`). Adoption state is never taken from the environment.
 

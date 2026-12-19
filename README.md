@@ -1,17 +1,17 @@
 # UniFi Gateway Emulator  [![Build & Release](https://github.com/amd989/unifi-gateway/actions/workflows/release.yml/badge.svg)](https://github.com/amd989/unifi-gateway/actions/workflows/release.yml)
 
-A Python 3 daemon that emulates a Ubiquiti UniFi Gateway (UGW3) to a UniFi Controller. This allows non-Ubiquiti routers (OpenWRT, OPNSense, pfSense, or any Linux/FreeBSD router) to appear in the UniFi Controller UI and report network statistics.
+A Python 3 daemon that emulates a Ubiquiti UniFi gateway (a Gateway Lite, `UXG`) to a UniFi Controller. This allows non-Ubiquiti routers (OpenWRT, OPNSense, pfSense, or any Linux/FreeBSD router) to appear in the UniFi Controller UI and report network statistics.
 
 ## How It Works
 
-The daemon runs alongside your non-Ubiquiti router and periodically sends "inform" packets to your UniFi Controller — the same binary protocol that real UniFi devices use. The controller sees a UGW3 gateway and displays its stats (interfaces, traffic, connected clients, routes, etc.) in the dashboard.
+The daemon runs alongside your non-Ubiquiti router and periodically sends "inform" packets to your UniFi Controller — the same binary protocol that real UniFi devices use. The controller sees a Gateway Lite and displays its stats (interfaces, traffic, connected clients, routes, etc.) in the dashboard.
 
 Your UniFi APs, switches, and other devices continue connecting to the controller normally. This project fills the "gateway" slot so the controller has a complete view of your network topology.
 
 ```
 ┌──────────────────┐     inform (HTTP POST)     ┌───────────────────┐
 │  This Daemon     │ ─────────────────────────► │  UniFi Controller │
-│  (emulates UGW3) │                            │                   │
+│  (emulates UXG)  │                            │                   │
 └────────┬─────────┘                            │  Sees complete    │
          │ reads stats from                     │  network topology │
 ┌────────▼─────────┐                            │                   │
@@ -130,7 +130,7 @@ The `realif` values must match your actual system interface names (check with `i
 python unifi_gateway.py set-adopt -s http://your-controller:8080/inform
 ```
 
-The first run sends a discovery inform. Go to the UniFi Controller UI, find the new "USG" device, and click **Adopt**. Then run `set-adopt` again to complete the handshake:
+The first run sends a discovery inform. Go to the UniFi Controller UI, find the new Gateway Lite, and click **Adopt**. Then run `set-adopt` again to complete the handshake:
 
 ```bash
 python unifi_gateway.py set-adopt -s http://your-controller:8080/inform
@@ -211,7 +211,7 @@ makes outbound HTTP(S) calls, to the OPNsense API and to the controller's `/info
 ```
  Docker host                      OPNsense                    UniFi Network controller
  unifi-gateway  ──HTTPS GET /api/*──▶  web GUI / API
- container      ──HTTP POST /inform────────────────────────▶  shows a "USG"/gateway
+ container      ──HTTP POST /inform────────────────────────▶  shows a Gateway Lite
 ```
 
 What you need:
@@ -260,13 +260,13 @@ services:
       OPNSENSE_WAN_GATEWAY: ${OPNSENSE_WAN_GATEWAY:-}
       # Controller inform URL: the container adopts itself once you click Adopt in the controller
       UNIFI_ADOPT_URL: ${UNIFI_ADOPT_URL:?UNIFI_ADOPT_URL is required}
-      # Emulated model: usg = UniFi Security Gateway (default), uxg = Gateway Lite (UniFi OS gateway).
+      # Emulated model: uxg = Gateway Lite (default), usg = UniFi Security Gateway (deprecated).
       # Changing it on an adopted device means adopting again (README, "Choosing the emulated model").
       UNIFI_GW_MODEL: ${UNIFI_GW_MODEL:-}
       UNIFI_GW_DEVICE: ${UNIFI_GW_DEVICE:-}
       UNIFI_GW_DEVICE_DISPLAY: ${UNIFI_GW_DEVICE_DISPLAY:-}
       UNIFI_GW_FIRMWARE: ${UNIFI_GW_FIRMWARE:-}
-      # Emulated ports. Default: usg eth0=WAN (wan), eth1=LAN (lan); uxg eth0=LAN, eth1=WAN.
+      # Emulated ports. Default: uxg eth0=LAN (lan), eth1=WAN (wan); usg eth0=WAN, eth1=LAN.
       # lan_ip/lan_mac default to OPNsense's first LAN port.
       UNIFI_GW_PLATFORM: opnsense-api
       UNIFI_GW_PORTS: ${UNIFI_GW_PORTS:-}
@@ -303,7 +303,7 @@ UNIFI_ADOPT_URL=http://192.168.1.10:8080/inform
 
 # Optional
 # OPNSENSE_API_KEY=<key>             # instead of OPNSENSE_API_KEY_FILE, with OPNSENSE_API_SECRET=<secret>
-# UNIFI_GW_MODEL=uxg                 # emulate a Gateway Lite instead of a USG, see below
+# UNIFI_GW_MODEL=usg                 # emulate a USG (deprecated) instead of a Gateway Lite, see below
 # OPNSENSE_DHCP_BACKEND=kea          # auto (default), kea, dnsmasq, isc, none
 # OPNSENSE_WAN_GATEWAY=WAN_DHCP      # gateway name whose latency is reported
 # UNIFI_GW_PORTS='[{"ifname":"eth0","name":"WAN","type":"wan","realif":"wan"},{"ifname":"eth1","name":"LAN","type":"lan","realif":"lan"},{"ifname":"eth2","name":"IOT","type":"lan2","realif":"opt1"}]'
@@ -344,8 +344,11 @@ UNIFI_ADOPT_URL=http://192.168.1.10:8080/inform
 
 | `UNIFI_GW_MODEL` | Shows up as | Notes |
 |---|---|---|
-| `usg` *(default)* | UniFi Security Gateway (`UGW3`) | USG config format. UniFi Network 10.6 is the last release line that supports the USG |
-| `uxg` (or `gateway-lite`) | Gateway Lite (`UXG`) | UniFi OS gateway, provisioned in the newer "udapi" format. See [Emulating a Gateway Lite](#emulating-a-gateway-lite-uxg-instead-of-a-usg) |
+| `uxg` (or `gateway-lite`) *(default)* | Gateway Lite (`UXG`) | UniFi OS gateway, provisioned in the newer "udapi" format. See [How the Gateway Lite emulation works](#how-the-gateway-lite-emulation-works) |
+| `usg` *(deprecated)* | UniFi Security Gateway (`UGW3`) | USG config format. UniFi Network 10.6 is the last release line that supports the USG, and this mode will be removed in a later release |
+
+The default only applies to new installs. A deployment already set up as a USG stays one, and logs a deprecation
+warning at start, until you [move it](#moving-from-the-usg-to-the-gateway-lite).
 
 The preset sets the device, its display name, a starting firmware version and the default port layout. The
 Gateway Lite numbers its ports the other way round: eth0 = LAN, eth1 = WAN. If you set `UNIFI_GW_PORTS` yourself,
@@ -353,14 +356,20 @@ follow that layout. A firmware version the controller upgrades the device to is 
 `UNIFI_GW_DEVICE`, `UNIFI_GW_DEVICE_DISPLAY` and `UNIFI_GW_FIRMWARE` override the preset, for example to match the
 version your controller lists as current, so it doesn't show an Update button. Other model codes are untested.
 
-The controller can't change an adopted device's model. To switch an existing deployment, for example from USG to
-Gateway Lite:
+##### Moving from the USG to the Gateway Lite
 
-1. In the controller, remove (**forget**) the gateway: open the device, and in its settings choose Forget.
+The controller can't change an adopted device's model, so the USG has to be removed and the Gateway Lite adopted:
+
+1. In the controller, remove (**forget**) the gateway: open the device, and in its settings choose Forget. Do this
+   while the emulator is running, so it receives the reset.
 2. Delete the `unifi-gateway-data` volume (Dokploy: the service's volumes; Compose: `docker compose down -v`).
-3. Set `UNIFI_GW_MODEL=uxg` and deploy again.
+3. Set `UNIFI_GW_MODEL=uxg` (or remove it, if it was `usg`) and deploy again.
 4. Adopt the new Gateway Lite in the controller (step 5).
 5. Check that the controller didn't create a second WAN network (see below).
+
+Without Docker: stop the daemon after step 1, set `device`, `device_display`, `firmware` and `ports` as in
+[How the Gateway Lite emulation works](#how-the-gateway-lite-emulation-works) (the WAN moves from `eth0` to `eth1`),
+set `is_adopted = False`, remove `key` from `[gateway]` and everything under `[provisioned]`, then adopt again.
 
 Network settings such as DHCP ranges are stored in the controller, not in the gateway.
 
@@ -425,7 +434,7 @@ Adoption runs on its own:
 
 1. The container announces itself and logs `Waiting for you to click Adopt in the controller`. It keeps running
    and checks again every 10 seconds.
-2. In the controller, a new gateway (a USG, or a Gateway Lite) appears as *Pending Adoption*. Click **Adopt**.
+2. In the controller, a new gateway (a Gateway Lite, or a USG if you chose that) appears as *Pending Adoption*. Click **Adopt**.
 3. Within about 10 seconds the log shows `setparam received, device now adopted` and
    `Device adopted, starting inform loop`. The device key is saved in the `unifi-gateway-data` volume.
 
@@ -436,7 +445,7 @@ You can leave `UNIFI_ADOPT_URL` set: once the device is adopted it's ignored.
 A healthy start looks like this:
 
 ```
-INFO : unifi-gateway build 0468dd5, emulating UGW3 (UniFi-Gateway-3), firmware 4.4.57.5578372
+INFO : unifi-gateway build 0468dd5, emulating UXG (Gateway Lite), firmware 6.0.17.36539
 INFO : Using platform collector: opnsense-api
 INFO : Using OPNsense DHCP backend: kea
 INFO : lan_mac not set, using the OPNsense lan MAC aa:bb:cc:dd:ee:ff
@@ -566,7 +575,7 @@ Updates are handled by your package manager: `apt upgrade`, `dnf upgrade`, `opkg
 | `UNIFI_GW_LOG_FILE` | *(stderr)* | Log to file instead of stderr |
 | `UNIFI_ADOPT_URL` | *(none)* | Controller inform URL for automatic adoption on start |
 | `UNIFI_ADOPT_KEY` | *(none)* | Auth key for auto-adoption (optional, rarely needed) |
-| `UNIFI_GW_MODEL` | *(none)* | Emulated model preset: `usg` or `uxg` (Gateway Lite). Sets `device`, `device_display`, a starting `firmware` (kept once the controller upgrades it) and the default port layout |
+| `UNIFI_GW_MODEL` | `uxg` for new installs | Emulated model preset: `uxg` (Gateway Lite) or `usg` (deprecated). Sets `device`, `device_display`, a starting `firmware` (kept once the controller upgrades it) and the default port layout |
 | `UNIFI_GW_PLATFORM`, `UNIFI_GW_PORTS`, `UNIFI_GW_LAN_IP`, `UNIFI_GW_LAN_MAC`, `UNIFI_GW_HOSTNAME`, `UNIFI_GW_DEVICE`, `UNIFI_GW_DEVICE_DISPLAY`, `UNIFI_GW_FIRMWARE`, `UNIFI_GW_PING_TARGET`, `UNIFI_GW_EXTRA_INFORM`, `UNIFI_GW_DISABLE_BROADCAST` | *(none)* | Override the matching `[gateway]`/`[global]` key on every start; blank values are ignored. With these, no config file is needed: a missing one is created with defaults. Adoption state (`is_adopted`, keys, `[provisioned]`) always stays with the daemon |
 
 ### Config File (`conf/unifi-gateway.conf`)
@@ -585,9 +594,9 @@ Updates are handled by your package manager: `apt upgrade`, `dnf upgrade`, `opkg
 | `ports` | *(required)* | JSON list mapping UniFi ports to real interfaces. Optional per port: `mac` (overrides detection, e.g. for PPPoE interfaces without a MAC) |
 | `lan_ip` | *(required)* | LAN IP address |
 | `lan_mac` | *(required)* | LAN MAC address |
-| `firmware` | `4.4.18.5052168` | Reported firmware version |
-| `device` | `UGW3` | Device model string |
-| `device_display` | `UniFi-Gateway-3` | Display name |
+| `firmware` | `6.0.17.36539` | Reported firmware version |
+| `device` | `UXG` | Device model string. `UGW3` (USG) is deprecated. An adopted config without this key is taken as a USG |
+| `device_display` | `Gateway Lite` | Display name |
 | `use_aes_gcm` | `False` | Use AES-GCM encryption (set by controller) |
 | `hostname` | *(auto-detected)* | Override reported hostname |
 | `dhcp_lease_file` | *(auto-detected)* | Path to DHCP lease file |
@@ -649,13 +658,12 @@ records and `host-<mac>`.
 
 Populated automatically by the controller after adoption. Do not edit manually.
 
-## Emulating a Gateway Lite (UXG) instead of a USG
+## How the Gateway Lite emulation works
 
-UniFi Network 10.6 is the last release line that supports the USG (`UGW3`). With `device = UXG` the daemon poses
-as a UniFi Gateway Lite, a supported UniFi OS gateway, and the controller provisions it with the UniFi OS ("udapi")
+By default (`device = UXG`) the daemon poses as a UniFi Gateway Lite, a supported UniFi OS gateway, and the controller provisions it with the UniFi OS ("udapi")
 config format instead of the USG one.
 
-In Docker, `UNIFI_GW_MODEL=uxg` does all of this (see [Choosing the emulated model](#choosing-the-emulated-model)).
+In Docker, the default `UNIFI_GW_MODEL` does all of this (see [Choosing the emulated model](#choosing-the-emulated-model)).
 In a config file:
 
 ```ini

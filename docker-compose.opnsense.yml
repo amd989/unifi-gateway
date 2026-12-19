@@ -24,13 +24,13 @@ services:
       OPNSENSE_WAN_GATEWAY: ${OPNSENSE_WAN_GATEWAY:-}
       # Controller inform URL: the container adopts itself once you click Adopt in the controller
       UNIFI_ADOPT_URL: ${UNIFI_ADOPT_URL:?UNIFI_ADOPT_URL is required}
-      # Emulated model: usg = UniFi Security Gateway (default), uxg = Gateway Lite (UniFi OS gateway).
+      # Emulated model: uxg = Gateway Lite (default), usg = UniFi Security Gateway (deprecated).
       # Changing it on an adopted device means adopting again (README, "Choosing the emulated model").
       UNIFI_GW_MODEL: ${UNIFI_GW_MODEL:-}
       UNIFI_GW_DEVICE: ${UNIFI_GW_DEVICE:-}
       UNIFI_GW_DEVICE_DISPLAY: ${UNIFI_GW_DEVICE_DISPLAY:-}
       UNIFI_GW_FIRMWARE: ${UNIFI_GW_FIRMWARE:-}
-      # Emulated ports. Default: usg eth0=WAN (wan), eth1=LAN (lan); uxg eth0=LAN, eth1=WAN.
+      # Emulated ports. Default: uxg eth0=LAN (lan), eth1=WAN (wan); usg eth0=WAN, eth1=LAN.
       # lan_ip/lan_mac default to OPNsense's first LAN port.
       UNIFI_GW_PLATFORM: opnsense-api
       UNIFI_GW_PORTS: ${UNIFI_GW_PORTS:-}

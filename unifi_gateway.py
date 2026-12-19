@@ -62,9 +62,6 @@ CONFIG_DEFAULTS = {
     'global': {'pid_file': 'unifi-gateway.pid', 'disable_broadcast': 'True'},
     'gateway': {
         'is_adopted': 'False',
-        'firmware': '4.4.18.5052168',
-        'device': 'UGW3',
-        'device_display': 'UniFi-Gateway-3',
         'use_aes_gcm': 'False',
     },
     'provisioned': {},
@@ -128,6 +125,19 @@ def apply_model_preset(config, name, environ=None):
                        'and adopt it again (delete the adoption state)', device)
 
 
+def _fill_model_defaults(config, environ):
+    """Fill a missing device / device_display / firmware: Gateway Lite, unless this is already a USG."""
+    device = environ.get('UNIFI_GW_DEVICE', '').strip() or config.get('gateway', 'device', fallback='').strip()
+    if device:
+        usg = device.upper().startswith('UGW')
+    else:
+        # adopted before there was a choice of model: that was a USG, and an adopted device can't change model
+        usg = config.getboolean('gateway', 'is_adopted', fallback=False)
+    for key, value in MODEL_PRESETS['usg' if usg else 'uxg'].items():
+        if not config.get('gateway', key, fallback='').strip():
+            config.set('gateway', key, value)
+
+
 def apply_env_config(config, environ=None):
     environ = os.environ if environ is None else environ
     for section, values in CONFIG_DEFAULTS.items():
@@ -136,6 +146,7 @@ def apply_env_config(config, environ=None):
         for key, value in values.items():
             if not config.has_option(section, key):
                 config.set(section, key, value)
+    _fill_model_defaults(config, environ)
     model = environ.get('UNIFI_GW_MODEL', '').strip()
     if model:
         apply_model_preset(config, model, environ)
@@ -147,7 +158,7 @@ def apply_env_config(config, environ=None):
     if config.get('gateway', 'platform', fallback='auto').strip().lower() in ('', 'auto') and (
             environ.get('OPNSENSE_API_URL', '').strip() or config.get('opnsense', 'api_url', fallback='').strip()):
         config.set('gateway', 'platform', 'opnsense-api')
-    unifi_os = not config.get('gateway', 'device', fallback='UGW3').upper().startswith('UGW')
+    unifi_os = not config.get('gateway', 'device').upper().startswith('UGW')
     if config.get('gateway', 'platform', fallback='') in ('opnsense-api', 'opnsense_api'):
         wanted = OPNSENSE_API_DEFAULT_PORTS_UNIFI_OS if unifi_os else OPNSENSE_API_DEFAULT_PORTS
         current = config.get('gateway', 'ports', fallback='').strip()
@@ -285,6 +296,10 @@ class UnifiGateway(Daemon):
                     self.config.get('gateway', 'device', fallback='?'),
                     self.config.get('gateway', 'device_display', fallback='?'),
                     self.config.get('gateway', 'firmware', fallback='?'))
+        if self.config.get('gateway', 'device', fallback='').upper().startswith('UGW'):
+            logger.warning('Emulating a USG is deprecated and will be removed in a later release: UniFi Network '
+                           '10.6 is the last release line that supports it. To move to the Gateway Lite, see '
+                           '"Moving from the USG to the Gateway Lite" in the README')
         self._init_collector()
         signal.signal(signal.SIGTERM, self._handle_signal)
         signal.signal(signal.SIGINT, self._handle_signal)

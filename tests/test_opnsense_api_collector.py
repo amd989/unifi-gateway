@@ -333,7 +333,7 @@ class TestEnvConfig:
         cfg = configparser.RawConfigParser()
         apply_env_config(cfg, environ={'UNIFI_GW_PLATFORM': 'opnsense-api'})
         ports = json.loads(cfg.get('gateway', 'ports'))
-        assert [p['realif'] for p in ports] == ['wan', 'lan']
+        assert [p['realif'] for p in ports] == ['lan', 'wan']
 
 
 class TestLanIdentity:
@@ -435,7 +435,24 @@ class TestModelPreset:
 
     def test_unknown_model_ignored(self):
         cfg = self._cfg({'UNIFI_GW_MODEL': 'udm-pro'})
-        assert cfg.get('gateway', 'device') == 'UGW3'
+        assert cfg.get('gateway', 'device') == 'UXG'
+
+    def test_new_install_is_a_gateway_lite(self):
+        cfg = self._cfg({})
+        assert [cfg.get('gateway', k) for k in ('device', 'device_display', 'firmware')] == \
+            ['UXG', 'Gateway Lite', '6.0.17.36539']
+
+    @pytest.mark.parametrize('environ,existing', [
+        ({}, {'is_adopted': 'True'}),                    # adopted before a model was ever saved
+        ({}, {'device': 'UGW3'}),
+        ({'UNIFI_GW_DEVICE': 'UGW3'}, {}),
+        ({'UNIFI_GW_MODEL': 'usg'}, {}),
+    ])
+    def test_usg_stays_a_usg_with_matching_defaults(self, environ, existing):
+        cfg = self._cfg({**environ, 'UNIFI_GW_PLATFORM': 'opnsense-api'}, {'gateway': existing})
+        assert [cfg.get('gateway', k) for k in ('device', 'device_display', 'firmware')] == \
+            ['UGW3', 'UniFi-Gateway-3', '4.4.18.5052168']
+        assert json.loads(cfg.get('gateway', 'ports'))[0]['type'] == 'wan'
 
     def test_no_model_leaves_existing_usg_alone(self):
         cfg = self._cfg({}, {'gateway': {'device': 'UGW3', 'firmware': '4.4.57.5578372'}})
