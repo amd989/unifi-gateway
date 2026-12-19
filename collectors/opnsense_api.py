@@ -26,8 +26,10 @@ Endpoints used (all GET, read-only):
     /api/diagnostics/system/system_resources     memory
     /api/diagnostics/system/system_information   hostname
     /api/diagnostics/activity/get_activity       CPU (top header), polled less often
+    /api/wireguard/service/show                  WireGuard peers (only with the `wireguard` option)
 """
 import ipaddress
+import json
 import logging
 import re
 import time
@@ -173,11 +175,45 @@ def _rows(response):
     return []
 
 
+def parse_wireguard_map(text):
+    """'wg1, wg2=3' -> {'wg1': None, 'wg2': '3'}: OPNsense WireGuard devices to show in UniFi, each with the
+    id of its UniFi server, or None to find it by port. Raises ValueError on anything else."""
+    servers = {}
+    for item in filter(None, (part.strip() for part in str(text or '').split(','))):
+        m = re.fullmatch(r'(wg\d+)(?:\s*=\s*([1-9]\d*))?', item, re.I)
+        if not m:
+            raise ValueError(f'[opnsense] wireguard / OPNSENSE_WIREGUARD: {item!r} is not like wg1 or wg1=2')
+        if m.group(1).lower() in servers or (m.group(2) and m.group(2) in servers.values()):
+            raise ValueError(f'[opnsense] wireguard / OPNSENSE_WIREGUARD: {item!r} is used twice')
+        servers[m.group(1).lower()] = m.group(2)
+    return servers
+
+
+def unifi_wireguard_servers(system_cfg):
+    """{port: id} of the WireGuard servers in the configuration the controller sent (udapi format)."""
+    try:
+        servers = json.loads(system_cfg)['udapi'].get('vpn/wireguard/servers') or []
+        return {int(s['port']): str(s['id']) for s in servers if s.get('enabled', True)}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def endpoint_ip(endpoint):
+    """'203.0.113.9:51820' / '[2001:db8::9]:51820' -> the address; '' for '(none)'."""
+    host = str(endpoint or '').rpartition(':')[0].strip('[]')
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        return ''
+
+
 class OPNsenseApiCollector(RemoteCollector):
 
     LEASES_TTL = 30
     RESERVATIONS_TTL = 300
     SYSINFO_TTL = 3600
+    WG_ONLINE = 180         # WireGuard renews the handshake of an active peer within this many seconds
+    WG_DENIED_RETRY = 300
 
     def __init__(self, config):
         self.config = config
@@ -194,6 +230,11 @@ class OPNsenseApiCollector(RemoteCollector):
         self._hostname = None
         self._hostname_time = 0
         self._identity_error_logged = False
+        self._wg_servers = parse_wireguard_map(self.opt('wireguard', 'OPNSENSE_WIREGUARD'))
+        self._wg_peers = {}     # (device, public key) -> when first seen online, last counters and their time
+        self._wg_retry = 0
+        self._wg_hinted = set()     # devices we already said have no server in UniFi
+        self._unifi_cfg = (None, {})
         super().__init__(config)
 
     def _fill_lan_identity(self):
@@ -264,6 +305,114 @@ class OPNsenseApiCollector(RemoteCollector):
             return False
         status = str(row.get('status') or 'up').strip().lower()
         return status not in ('down', 'no carrier', 'no_carrier')
+
+    def update(self):
+        super().update()
+        if self._wg_servers:
+            self._update_vpn()
+
+    # ── WireGuard ────────────────────────────────────────────────────────
+
+    def _update_vpn(self):
+        """data['vpn']: the peers online now, per UniFi WireGuard server, as the controller expects them."""
+        if self.stale:
+            self.data['vpn'] = []
+            self._wg_peers = {}
+            return
+        self.data.setdefault('vpn', [])
+        if time.time() < self._wg_retry:
+            return
+        try:
+            resp = self.api.get('/api/wireguard/service/show')
+        except RemoteApiError as e:
+            if e.status in (403, 404):
+                if not self._wg_retry:
+                    logger.error('OPNsense API: %s - no VPN status: the API user needs the WireGuard status '
+                                 'privilege (README "Showing OPNsense WireGuard users in UniFi")', e)
+                self._wg_retry = time.time() + self.WG_DENIED_RETRY
+                self.data['vpn'] = []
+            else:
+                logger.debug('OPNsense API: %s', e)  # keep the last list; an outage ends in `stale`
+            return
+        self._wg_retry = 0
+        rows = _rows(resp)
+        servers = self._match_vpn_servers(rows)
+        remotes = self._online_peers(rows, servers, time.time())
+        self.data['vpn'] = [{'id': f'/vpn/wireguard/servers/{number}', 'interface': f'wgsrv{number}',
+                             'remotes': remotes.get(device, [])} for device, number in servers.items()]
+
+    def _match_vpn_servers(self, rows):
+        """{device: UniFi server id}: as configured, else the UniFi server with the same port."""
+        raw = self.config.get('provisioned', 'system_cfg', fallback=None)
+        if raw != self._unifi_cfg[0]:
+            self._unifi_cfg = (raw, unifi_wireguard_servers(raw))
+        ports = {str(r.get('if') or '').lower(): _to_int(r.get('listen-port'))
+                 for r in rows if r.get('type') == 'interface'}
+        matched = {}
+        for device, number in self._wg_servers.items():
+            number = number or self._unifi_cfg[1].get(ports.get(device))
+            if number:
+                matched[device] = number
+                if device in self._wg_hinted:
+                    logger.info('Showing the users of %s under WireGuard server %s in UniFi', device, number)
+                    self._wg_hinted.discard(device)
+            elif raw and device not in self._wg_hinted:  # no config from the controller yet: too early to tell
+                self._wg_hinted.add(device)
+                self._log_vpn_hint(device, ports.get(device), rows)
+        return matched
+
+    def _log_vpn_hint(self, device, port, rows):
+        if not port:
+            logger.warning('OPNsense has no running WireGuard device %s (wireguard / OPNSENSE_WIREGUARD)', device)
+            return
+        peers = [r for r in rows if r.get('type') == 'peer' and str(r.get('if') or '').lower() == device
+                 and r.get('name') and self._tunnel_ip(r)]
+        peers.sort(key=lambda r: r.get('peer-status') != 'online')
+        client = f'name "{peers[0]["name"]}", IPv4 address {self._tunnel_ip(peers[0])}' if peers else 'any of its peers'
+        logger.warning('UniFi has no WireGuard server on port %s, so the users of %s cannot be shown. Create one in '
+                       'UniFi (Settings > VPN > VPN Server): for example named "OPNsense VPN", port %s, the same '
+                       'subnet as in OPNsense, and one client: %s', port, device, port, client)
+
+    @staticmethod
+    def _tunnel_ip(row):
+        return _first_ipv4(str(row.get('allowed-ips') or '').replace(' ', '').split(','))
+
+    def _online_peers(self, rows, servers, now):
+        remotes, seen = {}, {}
+        for r in rows:
+            device = str(r.get('if') or '').lower()
+            if r.get('type') != 'peer' or device not in servers or not self._peer_online(r, now):
+                continue
+            tunnel_ip = self._tunnel_ip(r)
+            if not tunnel_ip:
+                continue  # the controller identifies the user by this address
+            rx, tx = _to_int(r.get('transfer-rx')), _to_int(r.get('transfer-tx'))
+            key = (device, r.get('public-key'))
+            since, prev_rx, prev_tx, prev_time = self._wg_peers.get(key, (now, rx, tx, now))
+            seen[key] = (since, rx, tx, now)
+            elapsed = now - prev_time
+            name = str(r.get('name') or '').strip() or tunnel_ip
+            remotes.setdefault(device, []).append({
+                'name': name, 'user_name': name, 'interface': f'wgsrv{servers[device]}',
+                'ip': endpoint_ip(r.get('endpoint')), 'tunnel_ip': tunnel_ip,
+                # WireGuard has no sessions: count from when we first saw the peer online
+                'uptime': int(now - since),
+                'rxBytes': rx, 'txBytes': tx,
+                'rxRate': max(0, int((rx - prev_rx) * 8 / elapsed)) if elapsed > 0 else 0,
+                'txRate': max(0, int((tx - prev_tx) * 8 / elapsed)) if elapsed > 0 else 0,
+            })
+        self._wg_peers = seen
+        return remotes
+
+    def _peer_online(self, row, now):
+        if row.get('peer-status'):
+            return row['peer-status'] == 'online'
+        # releases without peer-status: go by the last handshake
+        age = row.get('latest-handshake-age')
+        if age is None:
+            handshake = _to_int(row.get('latest-handshake'))
+            age = now - handshake if handshake else None
+        return age is not None and float(age) <= self.WG_ONLINE
 
     # ── Interface rows ───────────────────────────────────────────────────
 

@@ -258,6 +258,8 @@ services:
       OPNSENSE_VERIFY_SSL: ${OPNSENSE_VERIFY_SSL:-true}
       OPNSENSE_DHCP_BACKEND: ${OPNSENSE_DHCP_BACKEND:-auto}
       OPNSENSE_WAN_GATEWAY: ${OPNSENSE_WAN_GATEWAY:-}
+      # Show WireGuard users in UniFi: the OPNsense device, e.g. wg1 (README)
+      OPNSENSE_WIREGUARD: ${OPNSENSE_WIREGUARD:-}
       # Controller inform URL: the container adopts itself once you click Adopt in the controller
       UNIFI_ADOPT_URL: ${UNIFI_ADOPT_URL:?UNIFI_ADOPT_URL is required}
       # Emulated model: uxg = Gateway Lite (default), usg = UniFi Security Gateway (deprecated).
@@ -306,6 +308,7 @@ UNIFI_ADOPT_URL=http://192.168.1.10:8080/inform
 # UNIFI_GW_MODEL=usg                 # emulate a USG (deprecated) instead of a Gateway Lite, see below
 # OPNSENSE_DHCP_BACKEND=kea          # auto (default), kea, dnsmasq, isc, none
 # OPNSENSE_WAN_GATEWAY=WAN_DHCP      # gateway name whose latency is reported
+# OPNSENSE_WIREGUARD=wg1             # show WireGuard users in UniFi, see below
 # UNIFI_GW_PORTS='[{"ifname":"eth0","name":"WAN","type":"wan","realif":"wan"},{"ifname":"eth1","name":"LAN","type":"lan","realif":"lan"},{"ifname":"eth2","name":"IOT","type":"lan2","realif":"opt1"}]'
 # UNIFI_GW_LAN_MAC=aa:bb:cc:dd:ee:ff # default: read from OPNsense's first LAN port
 # UNIFI_GW_IMAGE=ghcr.io/amd989/unifi-gateway:X.Y.Z   # pin a release
@@ -500,6 +503,7 @@ They're logged as unavailable.
 | Client names from Kea reservations, for leases without a hostname (every 5 min) | `/api/kea/dhcpv4/search_reservation` | Services: DHCP: Kea(v4) |
 | Uptime, memory, hostname | `/api/diagnostics/system/system_time`, `system_resources`, `system_information` | Lobby: Dashboard |
 | CPU (sampled every `cpu_interval`, default 60 s) | `/api/diagnostics/activity/get_activity` | Diagnostics: System Activity |
+| WireGuard users (only with `wireguard` set) | `/api/wireguard/service/show` | the WireGuard *status* page |
 
 OPNsense privileges are per page, not read-only: some of these (Kea, Gateways) also allow changes through
 the API. Only grant the DHCP privilege for the server you use, and keep the key secret.
@@ -521,7 +525,31 @@ Options go in an `[opnsense]` section (see `conf/unifi-gateway.opnsense.sample.c
 | `wan_gateway` | `OPNSENSE_WAN_GATEWAY` | *(WAN's gateway)* | Gateway name whose dpinger delay is the reported latency |
 | `latency_source` | | `gateway` | `gateway` (dpinger) or `ping` (from the container) |
 | `nameservers` | `OPNSENSE_NAMESERVERS` | *(DNS received on WAN, else LAN IP)* | Comma-separated |
+| `wireguard` | `OPNSENSE_WIREGUARD` | *(off)* | WireGuard devices whose users to show, e.g. `wg1` or `wg1,wg2`. Each is matched to the UniFi server with the same port; `wg1=2` picks UniFi's server 2 instead. See [below](#showing-opnsense-wireguard-users-in-unifi) |
 | `cpu_interval` | | `60` | Seconds between CPU samples (runs `top` on OPNsense for ~2 s); `0` disables |
+
+#### Showing OPNsense WireGuard users in UniFi
+
+Optional, and only for the Gateway Lite model. The peers connected to OPNsense's WireGuard appear as VPN clients in
+the controller. It's a display only: **nothing you change in UniFi reaches OPNsense**.
+
+1. In OPNsense, give the emulator's user the WireGuard **status** privilege. Don't add the WireGuard settings
+   privileges: those pages expose private keys and can be changed through the API.
+2. Set `OPNSENSE_WIREGUARD=wg1` (the device is listed under VPN → WireGuard → Status; separate several with commas)
+   and deploy. UniFi only offers WireGuard once this is done.
+3. In UniFi, go to Settings → VPN → VPN Server → Create New and choose **WireGuard**. It's a placeholder to show the
+   users under. The log says what to enter (`UniFi has no WireGuard server on port …`):
+   - **Name**: anything, for example `OPNsense VPN`.
+   - **Port**: the same as in OPNsense. This is how the two are matched.
+   - **Advanced → Manual → subnet**: the same as in OPNsense.
+   - **Add Client**: UniFi requires at least one. Enter one of your real peers, with the same name and tunnel address
+     as in OPNsense. Leave the key UniFi generates. The other peers appear by themselves when they connect.
+
+The client files UniFi generates for this server don't work: keep managing peers in OPNsense. The client you entered is
+always listed, and shows as offline while that peer isn't connected.
+
+A peer counts as connected while OPNsense reports it `online`, or had a handshake in the last 3 minutes. WireGuard
+keeps no session start, so the uptime counts from when the emulator first saw the peer connected.
 
 
 ## Docker

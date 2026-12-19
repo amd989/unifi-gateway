@@ -198,6 +198,11 @@ UDAPI_VERSION_DETAIL = {
 }
 
 
+# Reported on top of those when the collector reports VPN users (data['vpn']): the controller only offers
+# WireGuard, and so only has a server to show them under, when the gateway claims it.
+UDAPI_VPN_VERSION_DETAIL = {'vpn/wireguard/servers': 7}
+
+
 # Controller media names by link speed (Mb/s)
 MEDIA_BY_SPEED = {10: 'FE', 100: 'FE', 1000: 'GE', 2500: '2.5GE', 10000: '10GE'}
 
@@ -300,6 +305,9 @@ def _create_complete_inform(config, dc):
         payload['port_table'] = _build_port_table(dc, ports)
         # Without udapi_version.versionDetail the controller sends no udapi config sections.
         payload['udapi_version'] = {'versionDetail': dict(UDAPI_VERSION_DETAIL)}
+        if 'vpn' in dc.data:
+            payload['udapi_version']['versionDetail'].update(UDAPI_VPN_VERSION_DETAIL)
+            payload['vpn'] = dc.data['vpn']  # a plain list of servers, each with its connected `remotes`
         # WAN health: the controller treats a WAN as online when uptime_stats.WAN.uptime > 0
         payload['uptime_stats'] = _build_uptime_stats(config, dc, wan_if)
 
