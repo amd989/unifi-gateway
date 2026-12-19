@@ -208,6 +208,69 @@ python3 -m venv /opt/unifi-gateway/venv
 To run the emulator in Docker on another machine and read OPNsense over its API instead of installing it
 on the router, see [Deploy with Docker against OPNsense](#deploy-with-docker-against-opnsense-no-install-on-the-router).
 
+### MikroTik RouterOS, remotely via the REST API
+
+RouterOS can't run the daemon itself, so `platform = routeros` runs it on another host (or in a container) and reads
+everything from the router's REST API (RouterOS 7.1+). The router keeps doing all routing: the collector only reads,
+and controller-pushed config is recorded, never applied to the router.
+
+**1. A read-only user**, allowed only from the daemon host:
+
+```
+/user group add name=unifi-gw-ro policy=read,api,rest-api,web,test,!local,!telnet,!ssh,!ftp,!reboot,!write,!policy,!password,!sniff,!sensitive,!romon,!winbox
+/user add name=unifi-gw group=unifi-gw-ro address=<daemon-host-ip>/32 password=<password>
+```
+
+`test` is only for `/rest/ping` (WAN latency and loss are measured from the router itself). RouterOS logs every REST
+login under the `account` topic; you can send that topic to its own memory action to keep the main log readable.
+
+**2. HTTPS for the API** (`www-ssl`). Plain `http://` (`www`) sends the password in the clear and is refused unless
+you set `allow_http = true`. A self-signed certificate is fine when you pin it:
+
+```
+/certificate add name=rest-api common-name=192.168.88.1 subject-alt-name=IP:192.168.88.1 key-usage=digital-signature,key-encipherment,tls-server
+/certificate sign rest-api
+/ip service set www-ssl certificate=rest-api address=<daemon-host-ip>/32 disabled=no
+```
+
+Its SHA-256 fingerprint, for `cert_sha256`:
+
+```bash
+openssl s_client -connect 192.168.88.1:443 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+```
+
+**3. Configure** (each `[routeros]` key can instead come from the `ROUTEROS_*` variable shown, e.g. in Docker):
+
+```ini
+[gateway]
+platform = routeros
+ping_target = 1.1.1.1
+# realif = RouterOS interface names. "speed" (Mb/s) is optional; without it ethernet ports report the negotiated rate.
+ports = [ { "ifname": "eth0", "name": "LAN", "type": "lan", "realif": "bridge" },
+          { "ifname": "eth1", "name": "WAN", "type": "wan", "realif": "ether1" } ]
+
+[routeros]
+url = https://192.168.88.1                 ; ROUTEROS_URL
+username = unifi-gw                        ; ROUTEROS_USERNAME
+password_file = /run/secrets/routeros-pw   ; ROUTEROS_PASSWORD_FILE (or password / ROUTEROS_PASSWORD)
+cert_sha256 = AB:CD:...                    ; ROUTEROS_CERT_SHA256, pins a self-signed certificate
+# verify_ssl = true                        ; ROUTEROS_VERIFY_SSL: true, false, or a CA / certificate file
+# allow_http = false                       ; ROUTEROS_ALLOW_HTTP: only for a link that is otherwise protected
+# timeout = 10                             ; ROUTEROS_TIMEOUT, seconds per request
+# latency_source = router                  ; ROUTEROS_LATENCY_SOURCE: "host" pings from the daemon host instead
+# nameservers = 192.168.88.1               ; ROUTEROS_NAMESERVERS, instead of the router's DNS servers
+```
+
+`lan_ip` and `lan_mac` default to the first LAN port's address and MAC once the router answers, so the controller's
+topology shows the router as the gateway. Uptime and hostname are the router's (`/system/resource`,
+`/system/identity`), not the daemon host's.
+
+Collected per cycle (interfaces are read once and shared): per-port counters and rates, MACs, link state (`running`),
+addresses, the WAN default gateway from the **main** routing table only (a VPN table's default route is ignored), bound
+DHCP leases and ARP neighbors (the last answer is kept if a call fails), CPU and memory. Negotiated link rates
+(`/interface/ethernet/monitor`) are read every minute and DNS servers and hostname hourly. Tested with an RB5009
+(RouterOS 7.25) emulated as a Gateway Lite on UniFi Network 10.6 and 11.1.
+
 ### pfSense (FreeBSD)
 
 Same as OPNSense but uses ISC dhcpd instead of KEA:
