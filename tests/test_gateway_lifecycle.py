@@ -175,7 +175,7 @@ class TestWaitForAdoption:
     ADOPTED = {'_type': 'setparam', 'mgmt_cfg': 'cfgversion=1\nauthkey=abc\n'}
     REJECTED = {'_type': 'httperror', 'code': '400', 'msg': 'Bad Request'}
 
-    def _run(self, tmp_path, module, monkeypatch, answers, broadcast=False):
+    def _run(self, tmp_path, module, monkeypatch, answers, broadcast=False, save=None):
         """Run until the answers are used up. Returns (gateway, waits between tries, log messages)."""
         monkeypatch.setenv('UNIFI_ADOPT_URL', 'http://controller:8080/inform')
         monkeypatch.delenv('UNIFI_ADOPT_KEY', raising=False)
@@ -191,6 +191,7 @@ class TestWaitForAdoption:
             gw = module.UnifiGateway()
 
             def send(data):
+                gw.sent += 1
                 answer = next(answers, None)
                 if answer is None:
                     gw._handle_signal(15, None)
@@ -202,7 +203,8 @@ class TestWaitForAdoption:
             gw._send_inform = send
             gw._stop = MagicMock(wait=waits.append)
             gw._send_broadcast = MagicMock()
-            gw._save_config = MagicMock()
+            gw._save_config = MagicMock(side_effect=save)
+            gw.sent = 0
             gw.collector = collector.return_value
             for level in ('info', 'warning', 'error', 'critical'):
                 monkeypatch.setattr(module.logger, level, lambda m, *a, **k: logs.append(m % a if a else m))
@@ -233,6 +235,15 @@ class TestWaitForAdoption:
         assert not gw.config.getboolean('gateway', 'is_adopted')
         assert len(waits) == 1
         assert not any('Device adopted' in m or 'Not adopted' in m for m in logs)
+
+    def test_does_not_adopt_until_the_config_can_be_saved(self, tmp_path, _mock_daemon, monkeypatch):
+        broken = PermissionError(13, 'Permission denied')
+        gw, waits, logs = self._run(tmp_path, _mock_daemon, monkeypatch, [self.ADOPTED],
+                                    save=[broken, broken, None, None])
+        assert gw.sent == 2                                         # the adoption, then the inform loop
+        assert waits[:2] == [10, 20]
+        assert sum('Not adopting' in m and 'Permission denied' in m for m in logs) == 1
+        assert gw.config.getboolean('gateway', 'is_adopted')
 
     def test_broadcasts_while_waiting_when_enabled(self, tmp_path, _mock_daemon, monkeypatch):
         gw, _, _ = self._run(tmp_path, _mock_daemon, monkeypatch, [self.PENDING, self.ADOPTED], broadcast=True)

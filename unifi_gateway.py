@@ -211,6 +211,7 @@ class UnifiGateway(Daemon):
             self.config.add_section('provisioned')
 
         self.datacollector = None
+        self._config_writable = False
         self._unhandled = {}
         self.dhcp_sync = OpenWrtDhcpSync(self.config)
         Daemon.__init__(
@@ -526,12 +527,17 @@ class UnifiGateway(Daemon):
             self._init_collector()
         if not self._wait_for_lan_mac():
             return 'stopped'
-        # Only write the config when something changed: this can run every few seconds, on flash storage
-        wanted = {'url': url, **({'key': key} if key else {})}
-        if any(self.config.get('gateway', k, fallback=None) != v for k, v in wanted.items()):
-            for k, v in wanted.items():
-                self.config.set('gateway', k, v)
-            self._save_config()
+        # Prove once that the config can be written: adopting without saving the device key would lose the
+        # adoption at the next restart. Not on every try, which can be every few seconds, on flash storage.
+        self.config.set('gateway', 'url', url)
+        if key:
+            self.config.set('gateway', 'key', key)
+        if not self._config_writable:
+            try:
+                self._save_config()
+            except OSError as e:
+                return 'Not adopting, the device key could not be saved: cannot write %s (%s)' % (CONFIG_FILE, e.strerror)
+            self._config_writable = True
 
         response = self._send_inform(
             create_inform(self.config, self.datacollector)
