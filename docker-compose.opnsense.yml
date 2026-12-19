@@ -22,6 +22,8 @@ services:
       OPNSENSE_VERIFY_SSL: ${OPNSENSE_VERIFY_SSL:-true}
       OPNSENSE_DHCP_BACKEND: ${OPNSENSE_DHCP_BACKEND:-auto}
       OPNSENSE_WAN_GATEWAY: ${OPNSENSE_WAN_GATEWAY:-}
+      # Show WireGuard users in UniFi: the OPNsense device, e.g. wg1 (README)
+      OPNSENSE_WIREGUARD: ${OPNSENSE_WIREGUARD:-}
       # Controller inform URL: the container adopts itself once you click Adopt in the controller
       UNIFI_ADOPT_URL: ${UNIFI_ADOPT_URL:?UNIFI_ADOPT_URL is required}
       # Emulated model: uxg = Gateway Lite (default), usg = UniFi Security Gateway (deprecated).
