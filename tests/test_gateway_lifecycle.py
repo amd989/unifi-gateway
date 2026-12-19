@@ -168,6 +168,78 @@ class TestCleanShutdown:
         assert elapsed < 2, f'run() kept sleeping after the stop signal ({elapsed:.1f}s)'
 
 
+class TestWaitForAdoption:
+    """With UNIFI_ADOPT_URL, run() keeps asking until someone clicks Adopt instead of exiting."""
+
+    PENDING = {'_type': 'httperror', 'code': '404', 'msg': 'Not Found'}
+    ADOPTED = {'_type': 'setparam', 'mgmt_cfg': 'cfgversion=1\nauthkey=abc\n'}
+    REJECTED = {'_type': 'httperror', 'code': '400', 'msg': 'Bad Request'}
+
+    def _run(self, tmp_path, module, monkeypatch, answers, broadcast=False):
+        """Run until the answers are used up. Returns (gateway, waits between tries, log messages)."""
+        monkeypatch.setenv('UNIFI_ADOPT_URL', 'http://controller:8080/inform')
+        monkeypatch.delenv('UNIFI_ADOPT_KEY', raising=False)
+        conf = tmp_path / 'gw.conf'
+        conf.write_text('[global]\npid_file = %s\ndisable_broadcast = %s\n[gateway]\nis_adopted = False\n'
+                        '[provisioned]\n' % (tmp_path / 'test.pid', not broadcast))
+        answers, waits, logs = iter(answers), [], []
+        with patch.object(module, 'CONFIG_FILE', str(conf)), \
+             patch.object(module, 'UNHANDLED_LOG', str(tmp_path / 'unhandled.json')), \
+             patch.object(module, 'create_collector', return_value=MagicMock()) as collector, \
+             patch.object(module, 'create_inform', return_value=b''), \
+             patch('signal.signal'):
+            gw = module.UnifiGateway()
+
+            def send(data):
+                answer = next(answers, None)
+                if answer is None:
+                    gw._handle_signal(15, None)
+                    return {'_type': 'noop'}
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+            gw._send_inform = send
+            gw._stop = MagicMock(wait=waits.append)
+            gw._send_broadcast = MagicMock()
+            gw._save_config = MagicMock()
+            gw.collector = collector.return_value
+            for level in ('info', 'warning', 'error', 'critical'):
+                monkeypatch.setattr(module.logger, level, lambda m, *a, **k: logs.append(m % a if a else m))
+            monkeypatch.setattr(module.logger, 'log', lambda level, m, *a: logs.append(m % a if a else m))
+            gw.run()
+        return gw, waits, logs
+
+    def test_adopts_in_the_same_process_once_clicked(self, tmp_path, _mock_daemon, monkeypatch):
+        gw, waits, logs = self._run(tmp_path, _mock_daemon, monkeypatch, [self.PENDING] * 3 + [self.ADOPTED])
+        assert gw.config.getboolean('gateway', 'is_adopted')
+        assert gw.config.get('gateway', 'key') == 'abc'
+        assert waits[:3] == [10, 10, 10]
+        assert sum('click Adopt' in m for m in logs) == 1           # said once, not on every try
+        assert any('starting inform loop' in m for m in logs)
+        assert gw._save_config.call_count == 2                      # the URL, then the adoption
+        assert gw.collector.update.call_count == 1                  # only the inform loop reads the router
+
+    def test_backs_off_on_errors_and_recovers(self, tmp_path, _mock_daemon, monkeypatch):
+        down = {'_type': 'urlerror', 'msg': 'refused'}
+        gw, waits, logs = self._run(tmp_path, _mock_daemon, monkeypatch, [
+            down, down, ConnectionResetError('reset'), down, self.PENDING, self.REJECTED, self.PENDING, self.ADOPTED])
+        assert gw.config.getboolean('gateway', 'is_adopted')
+        assert waits[:7] == [10, 20, 40, 60, 10, 10, 10]
+        assert any('reset' in m for m in logs) and any('Authentication failed' in m for m in logs)
+
+    def test_stop_signal_ends_the_wait(self, tmp_path, _mock_daemon, monkeypatch):
+        gw, waits, logs = self._run(tmp_path, _mock_daemon, monkeypatch, [self.PENDING])
+        assert not gw.config.getboolean('gateway', 'is_adopted')
+        assert len(waits) == 1
+        assert not any('Device adopted' in m or 'Not adopted' in m for m in logs)
+
+    def test_broadcasts_while_waiting_when_enabled(self, tmp_path, _mock_daemon, monkeypatch):
+        gw, _, _ = self._run(tmp_path, _mock_daemon, monkeypatch, [self.PENDING, self.ADOPTED], broadcast=True)
+        assert gw._send_broadcast.call_count == 2
+        assert gw.config.getboolean('gateway', 'is_adopted')
+
+
 class TestAtomicWrite:
 
     def test_replaces_and_keeps_mode(self, tmp_path, _mock_daemon):

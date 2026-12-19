@@ -423,13 +423,11 @@ docker compose up -d && docker compose logs -f
 
 Adoption runs on its own:
 
-1. The container announces itself, logs `Controller has received initial inform, adopt from GUI`, and exits.
-   Docker restarts it and it announces again. Until you adopt, these restarts are expected, and Dokploy may show
-   the service as restarting.
+1. The container announces itself and logs `Waiting for you to click Adopt in the controller`. It keeps running
+   and checks again every 10 seconds.
 2. In the controller, a new gateway (a USG, or a Gateway Lite) appears as *Pending Adoption*. Click **Adopt**.
-3. On the next restart (Docker waits a little longer between each one) the log shows
-   `setparam received, device now adopted` and `Device adopted, starting inform loop`. The device key is saved in
-   the `unifi-gateway-data` volume, and from then on the container keeps running.
+3. Within about 10 seconds the log shows `setparam received, device now adopted` and
+   `Device adopted, starting inform loop`. The device key is saved in the `unifi-gateway-data` volume.
 
 You can leave `UNIFI_ADOPT_URL` set: once the device is adopted it's ignored.
 
@@ -466,7 +464,7 @@ WAN IP, throughput, latency and clients within a minute.
 | `LAN MAC not known yet` at first start | OPNsense wasn't reachable yet; adoption waits for it instead of adopting a zero MAC |
 | `timed out` / `Connection refused` to OPNsense | wrong URL or port, or a firewall rule between the Docker host and the GUI |
 | `Could not determine MAC for eth0 (…)` | a `realif` in `UNIFI_GW_PORTS` doesn't match a device or identifier from Interfaces → Overview |
-| `Authentication failed -- wrong authkey or device removed from controller?`, or inform errors after you removed the device in the controller | adoption state is stale: delete the `unifi-gateway-data` volume (Dokploy: the service's volumes; Compose: `docker compose down -v`) and deploy again to re-adopt. All other settings come from the environment, so nothing else is lost |
+| `Authentication failed -- wrong authkey or device removed from controller?`, or inform errors after you removed the device in the controller | the device was removed while the container wasn't running, so it never got the reset and its adoption state is stale: delete the `unifi-gateway-data` volume (Dokploy: the service's volumes; Compose: `docker compose down -v`) and deploy again to re-adopt. All other settings come from the environment, so nothing else is lost |
 | no clients listed | missing DHCP or ARP privilege, or the DHCP backend isn't detected: set `OPNSENSE_DHCP_BACKEND=kea` or `dnsmasq` |
 | WAN latency 0 | gateway monitoring is off in OPNsense (System → Gateways), or set `OPNSENSE_WAN_GATEWAY` to the gateway name |
 
@@ -540,6 +538,8 @@ For automatic adoption on first start, set the `UNIFI_ADOPT_URL` environment var
 environment:
   - UNIFI_ADOPT_URL=http://your-controller:8080/inform
 ```
+
+The container then waits until you click **Adopt** in the controller, checking every 10 seconds.
 
 **Note:** this setup runs the emulator *on the router itself*, so `network_mode: host` is required for the daemon to read the host's real network interfaces. For OPNsense you can instead run it on any Docker host without host networking, see [Deploy with Docker against OPNsense](#deploy-with-docker-against-opnsense-no-install-on-the-router). This only works on **Linux** — Docker Desktop on Windows/macOS does not support host networking.
 

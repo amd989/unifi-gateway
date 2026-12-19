@@ -244,27 +244,40 @@ class UnifiGateway(Daemon):
                 category, key, UNHANDLED_LOG,
             )
 
-    def _try_auto_adopt(self):
-        """Auto-adopt using UNIFI_ADOPT_URL env var if not already adopted."""
-        if self.config.getboolean('gateway', 'is_adopted'):
-            return True
+    ADOPT_RETRY_MAX = 60
 
-        url = os.environ.get('UNIFI_ADOPT_URL')
-        if not url:
-            return False
+    def _wait_for_adoption(self, url):
+        """Keep asking the controller to adopt us until someone clicks Adopt (UNIFI_ADOPT_URL).
 
-        if not self.config.has_option('gateway', 'url') or \
-                self.config.get('gateway', 'url', fallback='') != url:
-            self.config.set('gateway', 'url', url)
-            self._save_config()
-
-        key = os.environ.get('UNIFI_ADOPT_KEY')
-        if not key and self.config.has_option('provisioned', 'key'):
-            key = self.config.get('provisioned', 'key')
-
+        Stays in this process instead of exiting for a restart: the click is picked up within seconds and
+        a remote router isn't read again for every try. Logs only when the controller's answer changes."""
+        key = os.environ.get('UNIFI_ADOPT_KEY') or self.config.get('provisioned', 'key', fallback=None)
         logger.info('Auto-adopting to controller at %s', url)
-        self.set_adopt(url, key)
-        return self.config.getboolean('gateway', 'is_adopted')
+        delay, last, broadcast_index = self.interval, None, 1
+        while self.running:
+            if not self.config.getboolean('global', 'disable_broadcast'):
+                self._send_broadcast(broadcast_index)
+                broadcast_index += 1
+            try:
+                result = self._request_adoption(url, key)
+            except Exception as e:  # e.g. connection reset, or a proxy answering with something else
+                result = 'Adoption request failed: %s' % e
+            if result == 'adopted':
+                logger.info('Auto-adoption succeeded')
+                return
+            if not self.running:
+                return
+            if result == 'pending':
+                delay = self.interval
+                message = 'Waiting for you to click Adopt in the controller, checking every %ds' % delay
+            else:
+                message = result
+            if message != last:
+                logger.log(logging.INFO if result == 'pending' else logging.WARNING, message)
+                last = message
+            self._stop.wait(delay)
+            if result != 'pending':
+                delay = min(delay * 2, self.ADOPT_RETRY_MAX)
 
     def run(self):
         logger.info('unifi-gateway build %s, emulating %s (%s), firmware %s',
@@ -277,14 +290,9 @@ class UnifiGateway(Daemon):
         signal.signal(signal.SIGINT, self._handle_signal)
 
         if not self.config.getboolean('gateway', 'is_adopted'):
-            if self._try_auto_adopt():
-                logger.info('Auto-adoption succeeded')
-            elif os.environ.get('UNIFI_ADOPT_URL'):
-                logger.warning(
-                    'Auto-adoption did not complete -- the controller '
-                    'may need you to click Adopt in the UI, then the '
-                    'next restart will finish adoption'
-                )
+            adopt_url = os.environ.get('UNIFI_ADOPT_URL')
+            if adopt_url:
+                self._wait_for_adoption(adopt_url)
 
         broadcast_index = 1
         while self.running and not self.config.getboolean('gateway', 'is_adopted'):
@@ -297,9 +305,10 @@ class UnifiGateway(Daemon):
             self._stop.wait(self.interval)
             broadcast_index += 1
 
-        logger.info(
-            'Device adopted, starting inform loop (interval=%ds)', self.interval
-        )
+        if self.running:
+            logger.info(
+                'Device adopted, starting inform loop (interval=%ds)', self.interval
+            )
 
         while self.running:
             try:
@@ -485,14 +494,29 @@ class UnifiGateway(Daemon):
         return False
 
     def set_adopt(self, url, key):
+        """One adoption request (the set-adopt command)."""
+        result = self._request_adoption(url, key)
+        if result == 'pending':
+            logger.info(
+                'Controller has received initial inform, '
+                'adopt from GUI and re-run this command'
+            )
+        elif result not in ('adopted', 'stopped'):
+            logger.error(result)
+
+    def _request_adoption(self, url, key):
+        """Send one inform as an unadopted device. Returns 'adopted', 'pending' (the controller knows us,
+        nobody clicked Adopt yet), 'stopped' (shutting down), or a message saying what went wrong."""
         if self.datacollector is None:
             self._init_collector()
         if not self._wait_for_lan_mac():
-            return
-        self.config.set('gateway', 'url', url)
-        if key:
-            self.config.set('gateway', 'key', key)
-        self._save_config()
+            return 'stopped'
+        # Only write the config when something changed: this can run every few seconds, on flash storage
+        wanted = {'url': url, **({'key': key} if key else {})}
+        if any(self.config.get('gateway', k, fallback=None) != v for k, v in wanted.items()):
+            for k, v in wanted.items():
+                self.config.set('gateway', k, v)
+            self._save_config()
 
         response = self._send_inform(
             create_inform(self.config, self.datacollector)
@@ -501,28 +525,14 @@ class UnifiGateway(Daemon):
 
         if response['_type'] == 'httperror':
             if response['code'] == '404':
-                logger.info(
-                    'Controller has received initial inform, '
-                    'adopt from GUI and re-run this command'
-                )
-                return
+                return 'pending'
             if response['code'] == '400':
-                logger.error(
-                    'Authentication failed -- wrong authkey or '
-                    'device removed from controller?'
-                )
-                return
-            logger.error(
-                'HTTP error from controller: %s %s',
-                response['code'], response['msg'],
-            )
-            return
+                return ('Authentication failed -- wrong authkey or '
+                        'device removed from controller?')
+            return 'HTTP error from controller: %s %s' % (response['code'], response['msg'])
 
         if response['_type'] == 'urlerror':
-            logger.error(
-                'Connection error to controller: %s', response['msg']
-            )
-            return
+            return 'Connection error to controller: %s' % response['msg']
 
         if response['_type'] == 'setparam':
             if not self.config.getboolean('gateway', 'is_adopted'):
@@ -535,6 +545,10 @@ class UnifiGateway(Daemon):
                 if k not in ('_type', 'server_time_in_utc', 'blocked_sta'):
                     self.config.set('provisioned', k, str(value))
             self._save_config()
+
+        if self.config.getboolean('gateway', 'is_adopted'):
+            return 'adopted'
+        return 'Unexpected answer from controller: %s' % response['_type']
 
     def _parse_mgmt_cfg(self, data):
         HANDLED_MGMT_KEYS = {
