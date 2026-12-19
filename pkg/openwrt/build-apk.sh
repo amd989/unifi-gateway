@@ -31,12 +31,9 @@ chmod 755 "$WORK/data/usr/bin/unifi-gateway"
 for f in unifi_gateway.py unifi_protocol.py tools.py tlv.py daemon.py datacollector.py; do
     cp "$ROOT_DIR/$f" "$WORK/data/usr/lib/unifi-gateway/$f"
 done
-for f in __init__.py base.py linux.py freebsd.py openwrt.py opnsense.py pfsense.py; do
-    cp "$ROOT_DIR/collectors/$f" "$WORK/data/usr/lib/unifi-gateway/collectors/$f"
-done
-for f in __init__.py openwrt_dhcp.py; do
-    cp "$ROOT_DIR/provisioners/$f" "$WORK/data/usr/lib/unifi-gateway/provisioners/$f"
-done
+# Whole packages, not a list of files: a module left out here only fails once installed on the router
+cp "$ROOT_DIR"/collectors/*.py "$WORK/data/usr/lib/unifi-gateway/collectors/"
+cp "$ROOT_DIR"/provisioners/*.py "$WORK/data/usr/lib/unifi-gateway/provisioners/"
 
 cp "$PKG_DIR/unifi-gateway.init" "$WORK/data/etc/init.d/unifi-gateway"
 chmod 755 "$WORK/data/etc/init.d/unifi-gateway"
