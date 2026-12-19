@@ -688,8 +688,10 @@ For any model that isn't `UGW*`, the complete inform also carries:
   WAN online when `uptime > 0`, and takes latency/availability from the first `alerting_monitors` entry. The UI's
   "Connection" is Excellent at availability 100 and latency < 50 ms, and Failed when those values are missing.
 - `udapi_version.versionDetail`: the udapi features the "firmware" supports (`services/dhcpServers`, `interfaces`,
-  `vlans`, ...). This isn't a filter: Network 10.6.109 also sends sections that aren't listed here, such as
-  `firewall/nat`, and logs `UDAPI feature … is defined, but is not supported by firmware` for features left out.
+  `vlans`, ...). It affects which config sections the controller sends: with every feature reported (together with
+  `udapi_caps`), Network 10.6.109 added sections such as `sla/monitors` and `firewall/mangle`. It isn't a strict
+  filter, though: some, such as `firewall/nat`, are sent even when not listed. For features left out the controller
+  logs `UDAPI feature … is defined, but is not supported by firmware`.
 - `leaseExpiry` per `ipv4_active_leases` entry, and `active_dhcp_lease_count` on the LAN `network_table` entry.
 
 The config arrives as `setparam` → `system_cfg`, a JSON string `{"udapi": {...}, "ubntconf": "..."}`.
