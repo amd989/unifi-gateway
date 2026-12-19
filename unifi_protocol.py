@@ -2,6 +2,8 @@
 import time
 import json
 import ast
+import socket
+from urllib.parse import urlsplit
 from Crypto import Random
 
 import logging
@@ -20,7 +22,7 @@ from binascii import a2b_hex
 
 from tlv import UnifiTLV
 from tools import (
-    port_speed,
+    port_speed, link_up,
     mac_string_2_array, ip_string_2_array, netmask_to_cidr,
     uptime, get_hostname, get_if_table, get_network_table,
 )
@@ -128,13 +130,29 @@ def decode_inform(config, encoded_data):
 def _resolve_lan_identity(config, dc, lan_if):
     """Get LAN MAC and IP, preferring live data but falling back to config."""
     mac = dc.data.get('macs', {}).get(lan_if)
-    if not mac:
-        mac = config.get('gateway', 'lan_mac')
+    if not mac or mac == '00:00:00:00:00:00':  # a remote collector that hasn't reached the router yet
+        mac = config.get('gateway', 'lan_mac', fallback='00:00:00:00:00:00')
     ip_info = dc.data.get('ip', {}).get(lan_if, {})
     ip_addr = ip_info.get('address')
     if not ip_addr:
-        ip_addr = config.get('gateway', 'lan_ip')
+        ip_addr = config.get('gateway', 'lan_ip', fallback='0.0.0.0')
     return mac, ip_addr, ip_info
+
+
+def _inform_ip(config):
+    """{'inform_ip': <controller address>}, or {} when its name can't be resolved right now.
+
+    Without it the controller takes the host from inform_url, and once the device is being adopted
+    it rejects (HTTP 400, "invalid inform_ip") anything that isn't an IP address."""
+    try:
+        host = urlsplit(config.get('gateway', 'url')).hostname
+        # IPv4 first: a name can resolve to both
+        infos = sorted(socket.getaddrinfo(host, None, type=socket.SOCK_STREAM),
+                       key=lambda info: info[0] != socket.AF_INET)
+        return {'inform_ip': infos[0][4][0]}
+    except (OSError, ValueError, IndexError) as e:
+        logger.debug('Cannot resolve the controller address for inform_ip: %s', e)
+        return {}
 
 
 def _create_partial_inform(config, dc):
@@ -147,6 +165,7 @@ def _create_partial_inform(config, dc):
         'state': 0,
         'default': True,
         'inform_url': config.get('gateway', 'url'),
+        **_inform_ip(config),
         'mac': mac,
         'ip': ip_addr,
         'model': config.get('gateway', 'device'),
@@ -156,8 +175,9 @@ def _create_partial_inform(config, dc):
     })
 
 
-# udapi features (and schema versions) a UniFi OS gateway reports. The controller only sends config
-# sections for features listed here ("UDAPI feature X is defined, but is not supported by firmware").
+# udapi features (and schema versions) a UniFi OS gateway reports. They affect which config sections the
+# controller sends, but not strictly: Network 10.6.109 sends some (e.g. firewall/nat) without them being listed.
+# For others it logs "UDAPI feature X is defined, but is not supported by firmware".
 UDAPI_VERSION_DETAIL = {
     'interfaces': 40,
     'services/dhcpServers': 2,
@@ -234,6 +254,7 @@ def _create_complete_inform(config, dc):
         'has_vti': True,
         'hostname': hostname,
         'inform_url': config.get('gateway', 'url'),
+        **_inform_ip(config),
         'ip': ip_addr,
         'ipv4_active_leases': active_leases,
         'isolated': False,
@@ -326,12 +347,15 @@ def _build_port_table(dc, ports):
             'media': port.get('media') or MEDIA_BY_SPEED.get(speed, 'GE'),
             'speed': speed,
             'full_duplex': True,
-            'up': ifname in dc.data.get('ip', {}) or bool(st),
+            'up': (ifname in dc.data.get('ip', {}) or bool(st)) and link_up(dc.data, ifname),
             'enable': True,
             'is_uplink': port['type'].lower() == 'wan',
             # the collector's MAC: already normalized, and a port's configured "mac" wins there
             'mac': dc.data.get('macs', {}).get(ifname, '00:00:00:00:00:00'),
         }
+        ipv6 = [a.split('/')[0] for a in dc.data.get('ip', {}).get(ifname, {}).get('ipv6', [])]
+        if ipv6:
+            entry['ipv6'] = ipv6
         for k in ('rx_bytes', 'tx_bytes', 'rx_packets', 'tx_packets', 'rx_errors', 'tx_errors',
                   'rx_dropped', 'tx_dropped', 'rx_multicast'):
             if k in st:

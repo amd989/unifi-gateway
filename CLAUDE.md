@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is a Python 3 daemon that emulates a Ubiquiti UniFi Gateway (UGW3) to a UniFi Controller. It allows non-Ubiquiti routers (OpenWRT, OPNSense, pfSense, etc.) to report network stats to the UniFi Controller UI.
+This is a Python 3 daemon that emulates a Ubiquiti UniFi gateway (Gateway Lite, `UXG`, by default; the USG, `UGW3`, is deprecated) to a UniFi Controller. It allows non-Ubiquiti routers (OpenWRT, OPNSense, pfSense, etc.) to report network stats to the UniFi Controller UI.
 
 Inspired by [stephanlascar/unifi-gateway](https://github.com/stephanlascar/unifi-gateway) and [qvr/unifi-gateway](https://github.com/qvr/unifi-gateway).
 
@@ -46,6 +46,8 @@ The codebase uses psutil for cross-platform data collection (Linux + FreeBSD). T
   - `opnsense.py` — `OPNSenseCollector(FreeBSDCollector)`: OPNSense REST API integration (ARP, Netflow, config push).
   - `openwrt.py` — `OpenWRTCollector(LinuxCollector)`: ubus/LuCI RPC integration (leases, host hints, conntrack).
   - `pfsense.py` — `PfSenseCollector(FreeBSDCollector)`: pfSense API integration.
+  - `remote.py` — shared base for collectors that read a router over its HTTP API from another host. `RemoteHttpClient` (HTTPS only unless `allow_http`, CA file or SHA-256 certificate pin, no cross-host redirects, fail-fast for the rest of a cycle after a connection error), `read_secret()` / `parse_key_file()` (env, config, `*_FILE`, OPNsense's `apikey.txt`), and `RemoteCollector(BaseCollector)`: registers the router's uptime/hostname with `tools.set_host_provider()`, retries MACs until the router answers, and sets `data['link_up']` (all down once data is older than `STALE_AFTER`). Tests: `tests/test_remote_collector.py`.
+  - `opnsense_api.py` — `OPNsenseApiCollector(RemoteCollector)` (`platform = opnsense-api`): reads everything over the OPNsense REST API (`[opnsense]` section / `OPNSENSE_*` env vars) so it can run in a container without host networking. Tests: `tests/test_opnsense_api_collector.py`.
   - `__init__.py` — `create_collector(config)` factory with auto-detection (`platform = auto | linux | opnsense | openwrt | pfsense | freebsd`).
 - `datacollector.py` — Backward-compatibility shim, delegates to `collectors.create_collector()`.
 - `provisioners/openwrt_dhcp.py` — Optional `[openwrt]` DHCP sync (off by default): on `setparam` → `system_cfg`, applies the controller's DHCP pool and IPv4 reservations (USG or udapi format) for one subnet to OpenWrt `/etc/config/dhcp` via one `uci batch`, touching only entries it marks `unifi_managed`. Wired in `UnifiGateway._handle_response`. Tests: `tests/test_openwrt_dhcp.py`.
@@ -55,9 +57,9 @@ The codebase uses psutil for cross-platform data collection (Linux + FreeBSD). T
 
 **Config:** `conf/unifi-gateway.conf` — INI format with `[global]`, `[gateway]`, and `[provisioned]` sections. The `ports` field maps emulated UniFi interface names (`eth0`/`eth1`/`eth2`) to real system interfaces via `realif`. Config is modified at runtime by controller responses and saved back. Optional keys: `hostname`, `dhcp_lease_file`, `dhcp_lease_format`, `ping_target`, `speedtest_file`, `platform`, `extra_inform` (JSON merged into the inform).
 
-**UniFi OS gateway models:** `device` values not starting with `UGW` (e.g. `UXG` = Gateway Lite) make `_create_complete_inform` add `port_table` (built from `ports` with live counters) and `udapi_version.versionDetail` (`UDAPI_VERSION_DETAIL`). The controller then provisions udapi config instead of the USG config. See the README section "Emulating a Gateway Lite".
+**UniFi OS gateway models:** `device` values not starting with `UGW` (e.g. `UXG` = Gateway Lite) make `_create_complete_inform` add `port_table` (built from `ports` with live counters) and `udapi_version.versionDetail` (`UDAPI_VERSION_DETAIL`). The controller then provisions udapi config instead of the USG config. See the README section "How the Gateway Lite emulation works".
 
-**Environment variables:** `UNIFI_GW_CONFIG` (config path), `UNIFI_GW_LOG_LEVEL` (DEBUG/INFO/WARNING/ERROR), `UNIFI_GW_LOG_FILE` (log to file).
+**Environment variables:** `UNIFI_GW_CONFIG` (config path), `UNIFI_GW_LOG_LEVEL` (DEBUG/INFO/WARNING/ERROR), `UNIFI_GW_LOG_FILE` (log to file). `UNIFI_GW_<KEY>` overrides deployment keys (`ENV_CONFIG_KEYS` in `unifi_gateway.py`: platform, ports, lan_ip, lan_mac, …) via `apply_env_config()`, which also fills `CONFIG_DEFAULTS` so a container runs without a config file (`docker-compose.opnsense.yml`). Adoption state is never taken from the environment.
 
 **Key protocol detail:** The inform packet format is `TNBU` magic + version + MAC + flags + IV + payload version + payload length + encrypted/compressed JSON payload. Flags indicate encryption type (CBC vs GCM) and compression (zlib vs snappy).
 

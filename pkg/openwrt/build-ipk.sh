@@ -50,7 +50,7 @@ Depends: python3, python3-psutil, python3-pycryptodome
 Maintainer: amd989 <amd989@users.noreply.github.com>
 Section: net
 Priority: optional
-Description: UniFi Gateway Emulator — emulates a UGW3 to a UniFi Controller
+Description: UniFi Gateway Emulator — emulates a UniFi Gateway Lite to a UniFi Controller
 Homepage: https://github.com/amd989/unifi-gateway
 License: MIT
 EOF

@@ -10,6 +10,10 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 
+def pytest_configure(config):
+    config.addinivalue_line('markers', 'real_inform_ip: use the real unifi_protocol._inform_ip')
+
+
 # ── Fake psutil objects ──────────────────────────────────────────────────
 
 NetIO = collections.namedtuple(
@@ -21,6 +25,14 @@ SAddr = collections.namedtuple('SAddr', ['family', 'address', 'netmask', 'broadc
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────
+
+@pytest.fixture(autouse=True)
+def _no_controller_lookup(request, monkeypatch):
+    """Building an inform resolves the controller's name; tests use made-up names."""
+    if 'real_inform_ip' not in request.keywords:
+        import unifi_protocol
+        monkeypatch.setattr(unifi_protocol, '_inform_ip', lambda config: {'inform_ip': '192.0.2.10'})
+
 
 @pytest.fixture
 def gateway_config():

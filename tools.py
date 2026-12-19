@@ -17,7 +17,23 @@ def netmask_to_cidr(netmask):
     return sum(bin(int(x)).count('1') for x in netmask.split('.'))
 
 
+# A remote collector (e.g. opnsense-api) reports the router's uptime/hostname instead of this host's.
+_uptime_fn = None
+_hostname_fn = None
+
+
+def set_host_provider(uptime_fn=None, hostname_fn=None):
+    global _uptime_fn, _hostname_fn
+    _uptime_fn = uptime_fn
+    _hostname_fn = hostname_fn
+
+
 def uptime():
+    if _uptime_fn is not None:
+        try:
+            return int(_uptime_fn())
+        except Exception:
+            return 0
     try:
         return int(time.time() - psutil.boot_time())
     except Exception:
@@ -29,6 +45,11 @@ def uptime():
 
 
 def get_hostname():
+    if _hostname_fn is not None:
+        try:
+            return _hostname_fn()
+        except Exception:
+            pass
     return socket.gethostname()
 
 
@@ -37,6 +58,11 @@ def port_speed(data, port):
     if port.get('speed'):
         return int(port['speed'])
     return int(data.get('link_speeds', {}).get(port['ifname']) or 1000)
+
+
+def link_up(data, iface):
+    """Collectors that can tell (remote ones) report link state in data['link_up']; others are always up."""
+    return bool(data.get('link_up', {}).get(iface, True))
 
 
 def get_if_table(data, ports):
@@ -70,9 +96,12 @@ def get_if_table(data, ports):
             'tx_dropped': info['tx_dropped'],
             'tx_errors': info['tx_errors'],
             'tx_packets': info['tx_packets'],
-            'up': True,
+            'up': link_up(data, iface),
             'uptime': uptime(),
         }
+        ipv6 = [a.split('/')[0] for a in data['ip'][iface].get('ipv6', [])]
+        if ipv6:
+            if_entry['ipv6'] = ipv6
         if iface == wan_if:
             if 'gateway' in data['ip'].get(iface, {}):
                 if_entry['gateways'] = [data['ip'][iface]['gateway']]
@@ -104,14 +133,16 @@ def get_network_table(data, ports):
             ],
             'autoneg': 'true',
             'duplex': 'full',
-            'l1up': 'true',
+            'l1up': 'true' if link_up(data, iface) else 'false',
             'mac': data['macs'][iface],
             'mtu': '1500',
             'name': iface,
             'speed': str(port_speed(data, ports_by_if[iface])),
             'stats': get_net_stats(data, iface),
-            'up': 'true',
+            'up': 'true' if link_up(data, iface) else 'false',
         }
+        # Global IPv6 addresses (collectors that know them, e.g. opnsense-api) follow the IPv4 one
+        net_entry['addresses'] += data['ip'][iface].get('ipv6', [])
         if iface == lan_if:
             net_entry['host_table'] = data.get('host_table', [])
             # UniFi OS controllers compare this sum with ipv4_active_leases to decide when to re-pull leases

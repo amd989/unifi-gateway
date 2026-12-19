@@ -53,7 +53,7 @@ mkdir -p "$WORK/control"
 cat > "$WORK/control/.PKGINFO" <<EOF
 pkgname = unifi-gateway
 pkgver = ${VERSION}-r0
-pkgdesc = UniFi Gateway Emulator — emulates a UGW3 to a UniFi Controller
+pkgdesc = UniFi Gateway Emulator — emulates a UniFi Gateway Lite to a UniFi Controller
 url = https://github.com/amd989/unifi-gateway
 size = ${INSTALLED_SIZE}
 arch = noarch
