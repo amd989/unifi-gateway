@@ -67,23 +67,15 @@ The FreeBSD repository isn't signed, so `pkg` can't verify its packages.
 Use 0.5.2 or newer: `opkg` and `apk` reject the packages of earlier releases. They ship pure Python source and take
 `python3`, `python3-psutil` and `python3-cryptodome` from the OpenWRT feeds, which keeps the package itself tiny.
 
-Download the package from [Releases](https://github.com/amd989/unifi-gateway/releases) and install it:
-
 ```bash
-VERSION=0.5.2
-URL=https://github.com/amd989/unifi-gateway/releases/download/v$VERSION
+wget -qO - https://packages.alejandro.md/setup.sh | sh
 
 # OpenWRT 25.12+ (apk)
-wget -O /tmp/unifi-gateway.apk $URL/unifi-gateway-$VERSION-r0.apk
-apk update && apk add --allow-untrusted /tmp/unifi-gateway.apk
+apk add unifi-gateway
 
 # OpenWRT pre-25.12 (opkg)
-wget -O /tmp/unifi-gateway.ipk $URL/unifi-gateway_${VERSION}_all.ipk
-opkg update && opkg install /tmp/unifi-gateway.ipk
+opkg install unifi-gateway
 ```
-
-`--allow-untrusted` is needed because the package isn't signed. The packages.alejandro.md feed doesn't work on OpenWRT
-yet, so update by installing the newer file the same way.
 
 ### Docker
 
@@ -704,8 +696,8 @@ Packages automatically install and enable the service. After configuring, just s
 | rc.d (FreeBSD/OPNSense) | `sudo service unifi_gateway start` | `tail -f /var/log/unifi-gateway.log` |
 | procd (OpenWRT) | `/etc/init.d/unifi-gateway start` | `logread -e unifi-gateway` |
 
-Updates are handled by your package manager: `apt upgrade`, `dnf upgrade`, or `pkg upgrade`. On OpenWRT, install the newer
-[package file](#openwrt).
+Updates are handled by your package manager: `apt upgrade`, `dnf upgrade`, or `pkg upgrade`. On OpenWRT, use
+`apk upgrade unifi-gateway` (25.12+) or `opkg upgrade unifi-gateway`.
 
 ## Configuration Reference
 

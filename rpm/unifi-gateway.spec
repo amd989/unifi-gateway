@@ -5,6 +5,8 @@ Summary:        UniFi Gateway Emulator
 License:        MIT
 URL:            https://github.com/amd989/unifi-gateway
 Source0:        unifi-gateway-%{version}.tar.gz
+# Configures packages.alejandro.md and retires the old amd989.github.io repo file.
+Recommends:     alejandro-md-release
 
 %global debug_package %{nil}
 
