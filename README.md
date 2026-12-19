@@ -30,8 +30,8 @@ Your UniFi APs, switches, and other devices continue connecting to the controlle
 Packages are served from [packages.alejandro.md](https://packages.alejandro.md/index.html). One setup script detects your package manager
 and adds the repository.
 
-> **Installed before 0.3.0?** The old repository at `amd989.github.io/unifi-gateway` stopped at 0.2.1 and gets no
-> updates. Run the setup script below once to switch to the new one.
+> **Installed from `amd989.github.io/unifi-gateway`?** On Debian, RHEL/Rocky/Fedora and FreeBSD, a normal upgrade
+> brings you to the current version and switches you to the new repository. On OpenWRT, run the setup script below.
 
 ### Debian (apt)
 
