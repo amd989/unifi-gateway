@@ -1,16 +1,16 @@
 Package: unifi-gateway
-Version: 0.2.1-1
+Version: 0.5.2-1
 Architecture: armhf
 Maintainer: amd989 <amd989@users.noreply.github.com>
-Installed-Size: 9369
+Installed-Size: 10125
 Homepage: https://github.com/amd989/unifi-gateway
 Priority: optional
 Section: net
-Filename: pool/main/u/unifi-gateway/unifi-gateway_0.2.1-1_armhf.deb
-Size: 9413032
-SHA256: a901c587216c3486e4dfce30c0ede67acdaa3615689b38b0b69faa4e143b2b8d
-SHA1: dc10a082a2b3cb0f87b9b3581c906abf8bef1564
-MD5sum: a7663d7dc42373a748dbecb7b862fc5e
+Filename: pool/main/u/unifi-gateway/unifi-gateway_0.5.2-1_armhf.deb
+Size: 10187544
+SHA256: 8905d1330ae16ae6aa7366c3948f3520ea73dbd55b6a55901041968e24a7b690
+SHA1: ca7e387bff95b1857e963fe5017967c5b11bc824
+MD5sum: 699e9c4eb2c7b3a9cfe2c6b1821289dd
 Description: UniFi Gateway Emulator
  A daemon that emulates a Ubiquiti UniFi Gateway (UGW3) to a UniFi
  Controller, allowing non-Ubiquiti routers (OpenWRT, OPNSense, pfSense)
