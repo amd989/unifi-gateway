@@ -122,8 +122,11 @@ def get_network_table(data, ports):
     lan_if = [d['ifname'] for d in ports if d['type'].lower() == 'lan'][0]
     wan_if = [d['ifname'] for d in ports if d['type'].lower() == 'wan'][0]
     network_table = []
+    # Networks without a port of their own (VLANs), from collectors that find them
+    networks = {n['ifname']: n for n in data.get('networks', [])}
+    ports_by_if.update(networks)
 
-    for iface in if_list:
+    for iface in if_list + list(networks):
         if iface not in data.get('ip', {}):
             continue
         net_entry = {
@@ -134,7 +137,7 @@ def get_network_table(data, ports):
             'autoneg': 'true',
             'duplex': 'full',
             'l1up': 'true' if link_up(data, iface) else 'false',
-            'mac': data['macs'][iface],
+            'mac': networks[iface]['mac'] if iface in networks else data['macs'][iface],
             'mtu': '1500',
             'name': iface,
             'speed': str(port_speed(data, ports_by_if[iface])),
@@ -146,7 +149,11 @@ def get_network_table(data, ports):
         if iface == lan_if:
             net_entry['host_table'] = data.get('host_table', [])
             # UniFi OS controllers compare this sum with ipv4_active_leases to decide when to re-pull leases
-            net_entry['active_dhcp_lease_count'] = len(data.get('dhcp_leases', []))
+            net_entry['active_dhcp_lease_count'] = len(data.get('dhcp_leases', [])) - sum(
+                n.get('lease_count', 0) for n in networks.values())
+        elif iface in networks:
+            net_entry['host_table'] = networks[iface].get('host_table', [])
+            net_entry['active_dhcp_lease_count'] = networks[iface].get('lease_count', 0)
         elif iface == wan_if:
             if 'gateway' in data['ip'].get(iface, {}):
                 net_entry['gateways'] = [data['ip'][iface]['gateway']]

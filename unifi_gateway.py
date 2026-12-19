@@ -79,6 +79,7 @@ ENV_CONFIG_KEYS = {
     'DEVICE_DISPLAY': ('gateway', 'device_display'),
     'FIRMWARE': ('gateway', 'firmware'),
     'PING_TARGET': ('gateway', 'ping_target'),
+    'ISP_NAME': ('gateway', 'isp_name'),
     'EXTRA_INFORM': ('gateway', 'extra_inform'),
     'DISABLE_BROADCAST': ('global', 'disable_broadcast'),
 }

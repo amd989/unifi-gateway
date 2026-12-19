@@ -275,6 +275,8 @@ services:
       UNIFI_GW_LAN_IP: ${UNIFI_GW_LAN_IP:-}
       UNIFI_GW_LAN_MAC: ${UNIFI_GW_LAN_MAC:-}
       UNIFI_GW_HOSTNAME: ${UNIFI_GW_HOSTNAME:-}
+      # Shown as the ISP of the WAN (Gateway Lite only)
+      UNIFI_GW_ISP_NAME: ${UNIFI_GW_ISP_NAME:-}
       UNIFI_GW_LOG_LEVEL: ${UNIFI_GW_LOG_LEVEL:-INFO}
       # Adoption state (device key) is written here: keep this volume
       UNIFI_GW_CONFIG: /data/unifi-gateway.conf
@@ -497,7 +499,7 @@ They're logged as unavailable.
 | Data | Endpoint | Privilege |
 |---|---|---|
 | Interfaces, MACs, IPv4 and global IPv6 addresses, gateways, link speed, counters | `/api/interfaces/overview/interfaces_info/1` | Status: Interfaces |
-| WAN latency (dpinger) | `/api/routes/gateway/status` | System: Gateways |
+| WAN latency and packet loss (dpinger) | `/api/routes/gateway/status` | System: Gateways |
 | Neighbors | `/api/diagnostics/interface/get_arp` | Diagnostics: ARP Table |
 | DHCP leases (Kea / Dnsmasq / ISC plugin) | `/api/kea/leases4/search`, `/api/dnsmasq/leases/search`, `/api/dhcpv4/leases/search_lease` (or `searchLease` on older releases) | Services: DHCP: Kea(v4) / Services: Dnsmasq DNS/DHCP: Settings / the ISC DHCPv4 leases page |
 | Client names from Kea reservations, for leases without a hostname (every 5 min) | `/api/kea/dhcpv4/search_reservation` | Services: DHCP: Kea(v4) |
@@ -527,6 +529,15 @@ Options go in an `[opnsense]` section (see `conf/unifi-gateway.opnsense.sample.c
 | `nameservers` | `OPNSENSE_NAMESERVERS` | *(DNS received on WAN, else LAN IP)* | Comma-separated |
 | `wireguard` | `OPNSENSE_WIREGUARD` | *(off)* | WireGuard devices whose users to show, e.g. `wg1` or `wg1,wg2`. Each is matched to the UniFi server with the same port; `wg1=2` picks UniFi's server 2 instead. See [below](#showing-opnsense-wireguard-users-in-unifi) |
 | `cpu_interval` | | `60` | Seconds between CPU samples (runs `top` on OPNsense for ~2 s); `0` disables |
+
+#### Showing other OPNsense networks (VLANs, DMZ) in UniFi
+
+Clients are listed under the LAN until UniFi knows their network. Create it in UniFi (Settings → Networks → Create
+New, with automatic settings off) with **the same subnet as in OPNsense**. The emulator finds it by that subnet, logs
+`Showing OPNsense … as network … in UniFi`, and reports its clients, leases and traffic there. Nothing needs
+configuring in the emulator, and nothing you set in UniFi (VLAN ID, DHCP, isolation) is applied to OPNsense.
+
+Clients whose subnet matches no network in UniFi stay listed under the LAN.
 
 #### Showing OPNsense WireGuard users in UniFi
 
@@ -604,7 +615,7 @@ Updates are handled by your package manager: `apt upgrade`, `dnf upgrade`, `opkg
 | `UNIFI_ADOPT_URL` | *(none)* | Controller inform URL for automatic adoption on start |
 | `UNIFI_ADOPT_KEY` | *(none)* | Auth key for auto-adoption (optional, rarely needed) |
 | `UNIFI_GW_MODEL` | `uxg` for new installs | Emulated model preset: `uxg` (Gateway Lite) or `usg` (deprecated). Sets `device`, `device_display`, a starting `firmware` (kept once the controller upgrades it) and the default port layout |
-| `UNIFI_GW_PLATFORM`, `UNIFI_GW_PORTS`, `UNIFI_GW_LAN_IP`, `UNIFI_GW_LAN_MAC`, `UNIFI_GW_HOSTNAME`, `UNIFI_GW_DEVICE`, `UNIFI_GW_DEVICE_DISPLAY`, `UNIFI_GW_FIRMWARE`, `UNIFI_GW_PING_TARGET`, `UNIFI_GW_EXTRA_INFORM`, `UNIFI_GW_DISABLE_BROADCAST` | *(none)* | Override the matching `[gateway]`/`[global]` key on every start; blank values are ignored. With these, no config file is needed: a missing one is created with defaults. Adoption state (`is_adopted`, keys, `[provisioned]`) always stays with the daemon |
+| `UNIFI_GW_PLATFORM`, `UNIFI_GW_PORTS`, `UNIFI_GW_LAN_IP`, `UNIFI_GW_LAN_MAC`, `UNIFI_GW_HOSTNAME`, `UNIFI_GW_DEVICE`, `UNIFI_GW_DEVICE_DISPLAY`, `UNIFI_GW_FIRMWARE`, `UNIFI_GW_PING_TARGET`, `UNIFI_GW_ISP_NAME`, `UNIFI_GW_EXTRA_INFORM`, `UNIFI_GW_DISABLE_BROADCAST` | *(none)* | Override the matching `[gateway]`/`[global]` key on every start; blank values are ignored. With these, no config file is needed: a missing one is created with defaults. Adoption state (`is_adopted`, keys, `[provisioned]`) always stays with the daemon |
 
 ### Config File (`conf/unifi-gateway.conf`)
 
@@ -630,6 +641,7 @@ Updates are handled by your package manager: `apt upgrade`, `dnf upgrade`, `opkg
 | `dhcp_lease_file` | *(auto-detected)* | Path to DHCP lease file |
 | `dhcp_lease_format` | `dnsmasq` | Lease format: `dnsmasq`, `isc`, or `kea` |
 | `ping_target` | `ping.ubnt.com` | Host for latency measurement |
+| `isp_name` | *(none)* | ISP shown for the WAN in UniFi (Gateway Lite only). It's only a label: nothing is looked up online |
 | `speedtest_file` | `./speedtest.json` | Path to speedtest results JSON |
 | `platform` | `auto` | Collector: `auto`, `linux`, `openwrt`, `opnsense`, `opnsense-api` (remote, see above), `pfsense`, `freebsd`. Also sent as the platform string in discovery broadcasts |
 | `extra_inform` | *(none)* | JSON object merged into every complete inform last (testing/overrides). An invalid value is logged and ignored |

@@ -310,6 +310,9 @@ def _create_complete_inform(config, dc):
             payload['vpn'] = dc.data['vpn']  # a plain list of servers, each with its connected `remotes`
         # WAN health: the controller treats a WAN as online when uptime_stats.WAN.uptime > 0
         payload['uptime_stats'] = _build_uptime_stats(config, dc, wan_if)
+        isp = config.get('gateway', 'isp_name', fallback='').strip()
+        if isp:
+            payload['geo_info'] = {'WAN': {'isp_name': isp, 'isp_organization': isp}}
 
     # Optional raw JSON merged into the inform last (testing / overriding fields)
     payload.update(extra_inform(config))
@@ -343,9 +346,12 @@ def extra_inform(config):
 def _build_mac_table(dc):
     """The connected clients, on the LAN port. UniFi OS gateways report them here: the controller reads the
     USG's network_table host_table for the USG only, and without this shows every client as offline."""
+    clients = [(host, 1) for host in dc.data.get('host_table', [])]
+    for net in dc.data.get('networks', []):
+        clients += [(host, net['vlan']) for host in net.get('host_table', [])]
     table = []
-    for host in dc.data.get('host_table', []):
-        entry = {'mac': host['mac'], 'ip': host['ip'], 'vlan': 1, 'age': host.get('age', 0),
+    for host, vlan in clients:
+        entry = {'mac': host['mac'], 'ip': host['ip'], 'vlan': vlan, 'age': host.get('age', 0),
                  'uptime': host.get('uptime', 0), 'static': False}
         if host.get('hostname'):
             entry['hostname'] = host['hostname']
@@ -397,8 +403,10 @@ def _build_uptime_stats(config, dc, wan_if):
     has_ip = bool(dc.data.get('ip', {}).get(wan_if, {}).get('address'))
     latency = dc.data.get('latency') or 0
     reachable = has_ip and latency > 0
+    # Packet loss in percent, from collectors that measure it
+    loss = min(100, max(0, dc.data.get('wan_loss') or 0))
     monitor = {'target': target, 'type': 'icmp',
-               'availability': 100 if reachable else 0,
+               'availability': round(100 - loss, 1) if reachable else 0,
                'latency_average': round(latency)}
     # The controller reads the WAN's latency/availability from the FIRST alerting_monitors entry (the UI shows
     # "Connection: Failed" without it); the name notwithstanding, real gateways list their monitors there.

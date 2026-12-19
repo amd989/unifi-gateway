@@ -39,6 +39,8 @@ services:
       UNIFI_GW_LAN_IP: ${UNIFI_GW_LAN_IP:-}
       UNIFI_GW_LAN_MAC: ${UNIFI_GW_LAN_MAC:-}
       UNIFI_GW_HOSTNAME: ${UNIFI_GW_HOSTNAME:-}
+      # Shown as the ISP of the WAN (Gateway Lite only)
+      UNIFI_GW_ISP_NAME: ${UNIFI_GW_ISP_NAME:-}
       UNIFI_GW_LOG_LEVEL: ${UNIFI_GW_LOG_LEVEL:-INFO}
       # Adoption state (device key) is written here: keep this volume
       UNIFI_GW_CONFIG: /data/unifi-gateway.conf

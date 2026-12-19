@@ -198,6 +198,40 @@ def unifi_wireguard_servers(system_cfg):
         return {}
 
 
+def unifi_networks(system_cfg):
+    """{ip_network: (bridge, VLAN)} of the networks in the controller's configuration: 192.168.20.0/24 -> (br20, 20)."""
+    networks = {}
+    try:
+        for iface in json.loads(system_cfg)['udapi'].get('interfaces') or []:
+            if iface['identification'].get('type') != 'bridge':
+                continue
+            for address in iface.get('addresses') or []:
+                if address.get('version') == 'v4' and address.get('cidr'):
+                    networks[ipaddress.ip_interface(address['cidr']).network] = (
+                        iface['identification']['id'], int((iface.get('bridge') or {}).get('id') or 1))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        logger.debug('No networks readable in the controller configuration')
+    return networks
+
+
+def _row_network(row):
+    """The IPv4 network of an OPNsense interface row (its first non-CARP address), or None."""
+    for entry in (row or {}).get('ipv4') or []:
+        if entry.get('ipaddr') and '/' in entry['ipaddr'] and not entry.get('vhid'):
+            try:
+                return ipaddress.ip_interface(entry['ipaddr']).network
+            except ValueError:
+                continue
+    return None
+
+
+def _in_network(ip, network):
+    try:
+        return ipaddress.ip_address(str(ip)) in network
+    except ValueError:
+        return False
+
+
 def endpoint_ip(endpoint):
     """'203.0.113.9:51820' / '[2001:db8::9]:51820' -> the address; '' for '(none)'."""
     host = str(endpoint or '').rpartition(':')[0].strip('[]')
@@ -234,7 +268,8 @@ class OPNsenseApiCollector(RemoteCollector):
         self._wg_peers = {}     # (device, public key) -> when first seen online, last counters and their time
         self._wg_retry = 0
         self._wg_hinted = set()     # devices we already said have no server in UniFi
-        self._unifi_cfg = (None, {})
+        self._unifi_cfg = (None, {}, {})    # system_cfg, its WireGuard servers, its networks
+        self._networks = []     # further UniFi networks found on OPNsense, as port-like dicts
         super().__init__(config)
 
     def _fill_lan_identity(self):
@@ -295,6 +330,8 @@ class OPNsenseApiCollector(RemoteCollector):
         """One round of per-cycle calls; True if OPNsense answered."""
         self.api.begin_cycle()
         ok = self._fetch_interfaces()
+        if ok:
+            self._match_networks()
         self._refresh_uptime()
         self._gw_status = (self._safe_get('/api/routes/gateway/status') or {}).get('items', []) or []
         return ok
@@ -308,8 +345,48 @@ class OPNsenseApiCollector(RemoteCollector):
 
     def update(self):
         super().update()
+        self.data['networks'] = self._networks
+        for net in self._networks:
+            self.data['link_up'][net['ifname']] = not self.stale and self._port_link_up(net)
+        self.data['wan_loss'] = None if self.stale else parse_ms((self._wan_gateway_status() or {}).get('loss'))
         if self._wg_servers:
             self._update_vpn()
+
+    def _read_unifi_cfg(self):
+        raw = self.config.get('provisioned', 'system_cfg', fallback=None)
+        if raw != self._unifi_cfg[0]:
+            self._unifi_cfg = (raw, unifi_wireguard_servers(raw), unifi_networks(raw))
+        return self._unifi_cfg
+
+    # ── Networks ─────────────────────────────────────────────────────────
+
+    def _match_networks(self):
+        """Networks created in UniFi beyond the configured ports, found on OPNsense by their subnet."""
+        unifi = self._read_unifi_cfg()[2]
+        used = [self._row_for(p['realif']) for p in self.ports]
+        networks = []
+        for row in self._ifrows:
+            network = _row_network(row)
+            if network in unifi and row not in used:
+                networks.append({'ifname': unifi[network][0], 'vlan': unifi[network][1], 'type': 'network', 'realif': row['device'],
+                                 'mac': str(row.get('macaddr') or '').split(' ')[0].lower(), 'network': network})
+        if [(n['ifname'], n['vlan'], n['realif'], n['network']) for n in networks] != \
+                [(n['ifname'], n['vlan'], n['realif'], n['network']) for n in self._networks]:
+            for net in networks:
+                logger.info('Showing OPNsense %s (%s) as network %s in UniFi',
+                            net['realif'], net['network'], net['ifname'])
+            self._networks = networks
+            self.updated.pop('host_table', None)  # sort the hosts again now, not in up to 2 minutes
+
+    def _build_host_table(self):
+        """The LAN's hosts; those in another matched network go to that network's own `host_table`."""
+        hosts = super()._build_host_table()
+        leases = self.data.get('dhcp_leases', [])
+        for net in self._networks:
+            net['host_table'] = [h for h in hosts if _in_network(h['ip'], net['network'])]
+            net['lease_count'] = sum(_in_network(lease['ip'], net['network']) for lease in leases)
+            hosts = [h for h in hosts if not _in_network(h['ip'], net['network'])]
+        return hosts
 
     # ── WireGuard ────────────────────────────────────────────────────────
 
@@ -343,9 +420,7 @@ class OPNsenseApiCollector(RemoteCollector):
 
     def _match_vpn_servers(self, rows):
         """{device: UniFi server id}: as configured, else the UniFi server with the same port."""
-        raw = self.config.get('provisioned', 'system_cfg', fallback=None)
-        if raw != self._unifi_cfg[0]:
-            self._unifi_cfg = (raw, unifi_wireguard_servers(raw))
+        raw = self._read_unifi_cfg()[0]
         ports = {str(r.get('if') or '').lower(): _to_int(r.get('listen-port'))
                  for r in rows if r.get('type') == 'interface'}
         matched = {}
@@ -448,7 +523,7 @@ class OPNsenseApiCollector(RemoteCollector):
     def _get_ifstat(self):
         ret = {}
         now = self._ifrows_time  # not time.time(): the other calls of this cycle may have taken seconds
-        for port in self.ports:
+        for port in self.ports + self._networks:
             ifname = port['ifname']
             row = self._row_for_port(port)
             if row is None:
@@ -486,7 +561,7 @@ class OPNsenseApiCollector(RemoteCollector):
 
     def _get_link_speeds(self):
         ret = {}
-        for port in self.ports:
+        for port in self.ports + self._networks:
             row = self._row_for(port['realif'])
             if row is None:
                 continue
@@ -523,7 +598,7 @@ class OPNsenseApiCollector(RemoteCollector):
 
     def _get_interface_addresses(self):
         ret = {}
-        for port in self.ports:
+        for port in self.ports + self._networks:
             row = self._row_for_port(port)
             if row is None:
                 continue
@@ -675,7 +750,7 @@ class OPNsenseApiCollector(RemoteCollector):
     # ── Neighbors ────────────────────────────────────────────────────────
 
     def _get_neighbors_raw(self):
-        lan_devices = set()
+        lan_devices = {net['realif'] for net in self._networks}
         for port in self.ports:
             if port['type'].lower().startswith('lan'):
                 row = self._row_for(port['realif'])
