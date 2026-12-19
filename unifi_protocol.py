@@ -340,6 +340,19 @@ def extra_inform(config):
     return _extra_inform_cache[raw]
 
 
+def _build_mac_table(dc):
+    """The connected clients, on the LAN port. UniFi OS gateways report them here: the controller reads the
+    USG's network_table host_table for the USG only, and without this shows every client as offline."""
+    table = []
+    for host in dc.data.get('host_table', []):
+        entry = {'mac': host['mac'], 'ip': host['ip'], 'vlan': 1, 'age': host.get('age', 0),
+                 'uptime': host.get('uptime', 0), 'static': False}
+        if host.get('hostname'):
+            entry['hostname'] = host['hostname']
+        table.append(entry)
+    return table
+
+
 def _build_port_table(dc, ports):
     """One entry per configured port, with live counters (UniFi OS gateway inform format)."""
     table = []
@@ -361,6 +374,8 @@ def _build_port_table(dc, ports):
             # the collector's MAC: already normalized, and a port's configured "mac" wins there
             'mac': dc.data.get('macs', {}).get(ifname, '00:00:00:00:00:00'),
         }
+        if port['type'].lower() == 'lan':
+            entry['mac_table'] = _build_mac_table(dc)
         ipv6 = [a.split('/')[0] for a in dc.data.get('ip', {}).get(ifname, {}).get('ipv6', [])]
         if ipv6:
             entry['ipv6'] = ipv6

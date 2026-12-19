@@ -712,6 +712,8 @@ For any model that isn't `UGW*`, the complete inform also carries:
   `Could not find port information for NetworkConf interface eth1` and sends no interfaces or DHCP config. The WAN
   entry becomes the controller's WAN stats (throughput, "Down/Up Activity"). Speed is the detected link speed
   (psutil), or the port's `speed`; the media follows from it (`FE`, `GE`, `2.5GE`, `10GE`) unless `media` is set.
+- `port_table[].mac_table` on the LAN port: the connected clients. The controller reads the USG's `host_table` for the
+  USG only; without this list it shows every client as offline.
 - `uptime_stats.WAN`: uptime, availability and latency from the ping to `ping_target`. The controller marks the
   WAN online when `uptime > 0`, and takes latency/availability from the first `alerting_monitors` entry. The UI's
   "Connection" is Excellent at availability 100 and latency < 50 ms, and Failed when those values are missing.

@@ -157,3 +157,14 @@ def test_uptime_stats_wan_unreachable(config):
 
 def test_usg_has_no_uptime_stats(config):
     assert 'uptime_stats' not in _inform_dc(config, _dc_with(latency=3.5), device='UGW3')
+
+
+def test_clients_are_listed_on_the_lan_port(config):
+    """Without mac_table the controller shows every client of a UniFi OS gateway as offline."""
+    dc = _dc()
+    dc.data['host_table'] = [{'mac': '02:11:22:33:44:55', 'ip': '192.168.1.50', 'hostname': 'nas', 'uptime': 60},
+                             {'mac': '02:11:22:33:44:66', 'ip': '192.168.1.51'}]
+    ports = {e['name']: e for e in _inform_dc(config, dc)['port_table']}
+    assert [(c['mac'], c['ip'], c['vlan'], c.get('hostname')) for c in ports['eth0']['mac_table']] == [
+        ('02:11:22:33:44:55', '192.168.1.50', 1, 'nas'), ('02:11:22:33:44:66', '192.168.1.51', 1, None)]
+    assert 'mac_table' not in ports['eth1']
