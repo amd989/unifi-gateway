@@ -175,8 +175,8 @@ def _create_partial_inform(config, dc):
     })
 
 
-# udapi features (and schema versions) a UniFi OS gateway reports. The controller only sends config
-# sections for features listed here ("UDAPI feature X is defined, but is not supported by firmware").
+# udapi features (and schema versions) a UniFi OS gateway reports. Not a filter: Network 10.6.109 also sends
+# sections that aren't listed, and logs "UDAPI feature X is defined, but is not supported by firmware".
 UDAPI_VERSION_DETAIL = {
     'interfaces': 40,
     'services/dhcpServers': 2,
