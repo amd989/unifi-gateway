@@ -9,7 +9,7 @@ import pytest
 import tools
 import unifi_protocol
 from collectors import create_collector
-from collectors import remote
+from collectors import opnsense_api, remote
 from collectors.opnsense_api import (
     OPNsenseApiCollector, OPNsenseApiError, parse_cpu_from_top, parse_media_speed, parse_ms, parse_uptime,
 )
@@ -158,6 +158,12 @@ class TestParsers:
         assert parse_cpu_from_top(RESPONSES['/api/diagnostics/activity/get_activity']['headers']) == 4
         assert parse_cpu_from_top([]) is None
 
+    @pytest.mark.parametrize('text,speed', [
+        ('10000000000 bit/s', 10000), ('1000 Mbit/s', 1000), ('2.5 Gbit/s', 2500), ('0 bit/s', 0), (None, 0), ('x', 0),
+    ])
+    def test_line_rate(self, text, speed):
+        assert opnsense_api.parse_line_rate(text) == speed
+
     def test_ms(self):
         assert parse_ms('12.3 ms') == 12.3
         assert parse_ms('~') is None
@@ -195,6 +201,26 @@ class TestCollector:
 
     def test_link_speeds(self, collector):
         assert collector.data['link_speeds'] == {'eth0': 1000, 'eth1': 2500}
+
+    def test_virtual_nic_speed_from_line_rate(self, api_config, fake_api):
+        # as a real OPNsense 26.x VM (vmx0) reports it
+        row = fake_api.responses['/api/interfaces/overview/interfaces_info/1']['rows'][0]
+        row['media'] = 'Ethernet autoselect'
+        row['statistics']['line rate'] = '10000000000 bit/s'
+        assert create_collector(api_config).data['link_speeds']['eth0'] == 10000
+
+    def test_one_interfaces_call_per_slow_cycle(self, api_config, fake_api, monkeypatch):
+        clock = [1_800_000_000.0]
+        monkeypatch.setattr(opnsense_api.time, 'time', lambda: clock[0])
+        get = fake_api.get
+
+        def slow_get(path, params=None):
+            clock[0] += 3       # a slow link: every call takes 3 s
+            return get(path, params)
+
+        monkeypatch.setattr(fake_api, 'get', slow_get)
+        create_collector(api_config)
+        assert fake_api.calls.count('/api/interfaces/overview/interfaces_info/1') == 1
 
     def test_leases_kea_active_only(self, collector):
         leases = {lease['ip']: lease for lease in collector.data['dhcp_leases']}
@@ -510,7 +536,6 @@ class TestUnreachable:
         c = create_collector(api_config)
         fake_api.responses.clear()
         fake_api.calls.clear()
-        c._ifrows_time -= 60   # last successful call was a while ago, as in a real outage
         c.update()
         assert fake_api.calls.count('/api/interfaces/overview/interfaces_info/1') == 1
 

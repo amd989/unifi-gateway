@@ -97,6 +97,14 @@ def parse_media_speed(media):
     return int(speed)
 
 
+def parse_line_rate(text):
+    """'10000000000 bit/s' (what OPNsense sends, e.g. for virtual NICs), '1000 Mbit/s' -> Mb/s; else 0."""
+    m = re.match(r'\s*(\d+(?:\.\d+)?)\s*([KMG]?)bit', str(text or ''), re.I)
+    if not m:
+        return 0
+    return int(float(m.group(1)) * {'': 1e-6, 'K': 1e-3, 'M': 1, 'G': 1e3}[m.group(2).upper()])
+
+
 def parse_uptime(text):
     """systemTime uptime ('3 days, 04:12:33' / '04:12:33', any language) -> seconds."""
     if not text:
@@ -167,7 +175,6 @@ def _rows(response):
 
 class OPNsenseApiCollector(RemoteCollector):
 
-    IFINFO_TTL = 2          # seconds; one interfaces_info call per update cycle
     LEASES_TTL = 30
     RESERVATIONS_TTL = 300
     SYSINFO_TTL = 3600
@@ -176,7 +183,7 @@ class OPNsenseApiCollector(RemoteCollector):
         self.config = config
         self.api = self._make_client(config)
         self._ifrows = []
-        self._ifrows_time = 0
+        self._ifrows_time = 0   # when _ifrows was read; rates are measured between these
         self._dhcp_backend = None
         self._leases_cache = ([], 0)
         self._reservation_names = ({}, 0)
@@ -246,7 +253,7 @@ class OPNsenseApiCollector(RemoteCollector):
     def _refresh(self):
         """One round of per-cycle calls; True if OPNsense answered."""
         self.api.begin_cycle()
-        ok = self._interfaces(force=True) is not None
+        ok = self._fetch_interfaces()
         self._refresh_uptime()
         self._gw_status = (self._safe_get('/api/routes/gateway/status') or {}).get('items', []) or []
         return ok
@@ -260,21 +267,19 @@ class OPNsenseApiCollector(RemoteCollector):
 
     # ── Interface rows ───────────────────────────────────────────────────
 
-    def _interfaces(self, force=False):
-        """Interface rows; returns None (keeping the last rows) when this round's call failed."""
-        if force or time.time() - self._ifrows_time > self.IFINFO_TTL:
-            # Count failed attempts too: one try per cycle, not one per lookup while OPNsense is unreachable
-            self._ifrows_time = time.time()
-            resp = self._safe_get('/api/interfaces/overview/interfaces_info/1')
-            if resp is None:
-                return None
-            self._ifrows = _rows(resp)
-        return self._ifrows
+    def _fetch_interfaces(self):
+        """Read the interface rows, once per cycle; on failure keep the last ones and return False."""
+        resp = self._safe_get('/api/interfaces/overview/interfaces_info/1')
+        if resp is None:
+            return False
+        self._ifrows = _rows(resp)
+        self._ifrows_time = time.time()
+        return True
 
     def _row_for(self, realif):
         """Match a port's realif against the OPNsense device (igc0) or identifier (wan/lan/opt1)."""
         realif = str(realif).lower()
-        rows = self._interfaces() or self._ifrows
+        rows = self._ifrows
         for row in rows:
             if str(row.get('device', '')).lower() == realif:
                 return row
@@ -293,7 +298,7 @@ class OPNsenseApiCollector(RemoteCollector):
 
     def _get_ifstat(self):
         ret = {}
-        now = time.time()
+        now = self._ifrows_time  # not time.time(): the other calls of this cycle may have taken seconds
         for port in self.ports:
             ifname = port['ifname']
             row = self._row_for_port(port)
@@ -338,9 +343,7 @@ class OPNsenseApiCollector(RemoteCollector):
                 continue
             speed = parse_media_speed(row.get('media'))
             if not speed:
-                rate = (row.get('statistics') or {}).get('line rate', '')
-                m = re.match(r'\s*(\d+)\s*Mbit', str(rate))
-                speed = int(m.group(1)) if m else 0
+                speed = parse_line_rate((row.get('statistics') or {}).get('line rate'))
             if speed > 0:
                 ret[port['ifname']] = speed
         return ret
