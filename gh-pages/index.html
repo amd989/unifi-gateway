@@ -25,13 +25,16 @@ sudo dnf upgrade --refresh unifi-gateway
 
 # FreeBSD, OPNsense, pfSense (as root)
 pkg update &amp;&amp; pkg upgrade unifi-gateway</pre>
-<p>On OpenWrt, follow the <a href="https://github.com/amd989/unifi-gateway#openwrt">README</a> instead. The old feed never worked, so it can't hand over.</p>
+<p>On OpenWrt, run the new install below instead. The old feed never worked, so it can't hand over.</p>
 <h2>New install</h2>
 <pre># Debian, RHEL, Rocky Linux, Fedora
 curl -fsSL https://packages.alejandro.md/setup.sh | sudo sh
 
 # FreeBSD, OPNsense, pfSense (as root)
-fetch -qo - https://packages.alejandro.md/setup.sh | sh</pre>
+fetch -qo - https://packages.alejandro.md/setup.sh | sh
+
+# OpenWrt
+wget -qO - https://packages.alejandro.md/setup.sh | sh</pre>
 <p>The <a href="https://github.com/amd989/unifi-gateway#installation">README</a> has the details for each platform.</p>
 </body>
 </html>
