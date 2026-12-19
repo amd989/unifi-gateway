@@ -2,6 +2,8 @@
 import time
 import json
 import ast
+import socket
+from urllib.parse import urlsplit
 from Crypto import Random
 
 import logging
@@ -137,6 +139,22 @@ def _resolve_lan_identity(config, dc, lan_if):
     return mac, ip_addr, ip_info
 
 
+def _inform_ip(config):
+    """{'inform_ip': <controller address>}, or {} when its name can't be resolved right now.
+
+    Without it the controller takes the host from inform_url, and once the device is being adopted
+    it rejects (HTTP 400, "invalid inform_ip") anything that isn't an IP address."""
+    try:
+        host = urlsplit(config.get('gateway', 'url')).hostname
+        # IPv4 first: a name can resolve to both
+        infos = sorted(socket.getaddrinfo(host, None, type=socket.SOCK_STREAM),
+                       key=lambda info: info[0] != socket.AF_INET)
+        return {'inform_ip': infos[0][4][0]}
+    except (OSError, ValueError, IndexError) as e:
+        logger.debug('Cannot resolve the controller address for inform_ip: %s', e)
+        return {}
+
+
 def _create_partial_inform(config, dc):
     ports = ast.literal_eval(config.get('gateway', 'ports'))
     lan_if = [d['ifname'] for d in ports if d['type'].lower() == 'lan'][0]
@@ -147,6 +165,7 @@ def _create_partial_inform(config, dc):
         'state': 0,
         'default': True,
         'inform_url': config.get('gateway', 'url'),
+        **_inform_ip(config),
         'mac': mac,
         'ip': ip_addr,
         'model': config.get('gateway', 'device'),
@@ -234,6 +253,7 @@ def _create_complete_inform(config, dc):
         'has_vti': True,
         'hostname': hostname,
         'inform_url': config.get('gateway', 'url'),
+        **_inform_ip(config),
         'ip': ip_addr,
         'ipv4_active_leases': active_leases,
         'isolated': False,
