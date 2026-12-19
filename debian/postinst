@@ -6,6 +6,19 @@ if [ "$1" = "configure" ]; then
         cp /etc/unifi-gateway/unifi-gateway.sample.conf /etc/unifi-gateway/unifi-gateway.conf
         echo "Created /etc/unifi-gateway/unifi-gateway.conf from sample — edit before starting!"
     fi
+
+    # Packages moved from amd989.github.io to packages.alejandro.md. Point the
+    # source the old setup script wrote there; the "stable" suite and the signing
+    # key are the same. Recommending alejandro-md-keyring instead would not reach
+    # everyone: "apt-get upgrade" holds back a package that needs a new one.
+    # The comment keeps the old host in the file, because alejandro-md-keyring
+    # looks for it to retire the file if it is installed later.
+    old=/etc/apt/sources.list.d/unifi-gateway.list
+    if [ -f "$old" ] && grep -q '^deb .*//amd989\.github\.io/unifi-gateway/* ' "$old"; then
+        sed -i -e 's|https*://amd989\.github\.io/unifi-gateway/* |https://packages.alejandro.md/deb |' \
+            -e '1i # Moved from amd989.github.io by unifi-gateway.' "$old"
+        echo "unifi-gateway: updates now come from https://packages.alejandro.md"
+    fi
 fi
 
 #DEBHELPER#

@@ -3,6 +3,13 @@ if [ ! -f /usr/local/etc/unifi-gateway/unifi-gateway.conf ]; then
     cp /usr/local/etc/unifi-gateway/unifi-gateway.sample.conf /usr/local/etc/unifi-gateway/unifi-gateway.conf
     echo "Created /usr/local/etc/unifi-gateway/unifi-gateway.conf from sample — edit before starting!"
 fi
+# Packages moved from amd989.github.io to packages.alejandro.md. Keep the
+# repository name, so pkg still upgrades from the repository it installed from.
+repo=/usr/local/etc/pkg/repos/unifi-gateway.conf
+if [ -f "$repo" ] && grep -q '//amd989\.github\.io/unifi-gateway/freebsd' "$repo"; then
+    sed -i '' 's,https*://amd989\.github\.io/unifi-gateway/freebsd,https://packages.alejandro.md/pkg,' "$repo"
+    echo "Updates now come from https://packages.alejandro.md"
+fi
 echo "Enabling unifi_gateway service..."
 sysrc unifi_gateway_enable=YES 2>/dev/null || true
 echo ""
