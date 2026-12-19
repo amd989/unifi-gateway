@@ -64,25 +64,26 @@ The FreeBSD repository isn't signed, so `pkg` can't verify its packages.
 
 ### OpenWRT
 
-The `.ipk` and `.apk` packages up to 0.5.1 don't install: `opkg` and `apk` reject the files. Until that's fixed, run it
-from source with the dependencies from the OpenWRT feeds:
+Use 0.5.2 or newer: `opkg` and `apk` reject the packages of earlier releases. They ship pure Python source and take
+`python3`, `python3-psutil` and `python3-cryptodome` from the OpenWRT feeds, which keeps the package itself tiny.
+
+Download the package from [Releases](https://github.com/amd989/unifi-gateway/releases) and install it:
 
 ```bash
+VERSION=0.5.2
+URL=https://github.com/amd989/unifi-gateway/releases/download/v$VERSION
+
 # OpenWRT 25.12+ (apk)
-apk update && apk add python3 python3-psutil python3-cryptodome
+wget -O /tmp/unifi-gateway.apk $URL/unifi-gateway-$VERSION-r0.apk
+apk update && apk add --allow-untrusted /tmp/unifi-gateway.apk
 
 # OpenWRT pre-25.12 (opkg)
-opkg update && opkg install python3 python3-psutil python3-cryptodome
+wget -O /tmp/unifi-gateway.ipk $URL/unifi-gateway_${VERSION}_all.ipk
+opkg update && opkg install /tmp/unifi-gateway.ipk
 ```
 
-Then download the source and continue with [Configure](#2-configure):
-
-```bash
-wget -qO - https://github.com/amd989/unifi-gateway/archive/refs/tags/v0.5.1.tar.gz | tar xz
-cd unifi-gateway-0.5.1
-```
-
-On OpenWRT the command is `python3`, not `python`. Nothing starts the daemon at boot with this method.
+`--allow-untrusted` is needed because the package isn't signed. The packages.alejandro.md feed doesn't work on OpenWRT
+yet, so update by installing the newer file the same way.
 
 ### Docker
 
@@ -703,8 +704,8 @@ Packages automatically install and enable the service. After configuring, just s
 | rc.d (FreeBSD/OPNSense) | `sudo service unifi_gateway start` | `tail -f /var/log/unifi-gateway.log` |
 | procd (OpenWRT) | `/etc/init.d/unifi-gateway start` | `logread -e unifi-gateway` |
 
-Updates are handled by your package manager: `apt upgrade`, `dnf upgrade`, or `pkg upgrade`. The OpenWRT line applies once
-its packages [can be installed](#openwrt).
+Updates are handled by your package manager: `apt upgrade`, `dnf upgrade`, or `pkg upgrade`. On OpenWRT, install the newer
+[package file](#openwrt).
 
 ## Configuration Reference
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build an OpenWRT .ipk (opkg) from Python source files.
-# Ships pure Python — depends on python3 + python3-psutil + python3-pycryptodome
-# from the OpenWRT feeds, so the package is architecture-independent.
+# Ships pure Python — depends on python3 + python3-psutil + python3-cryptodome (PyCryptodome)
+# from the OpenWRT feeds, so the package is architecture-independent. Needs GNU tar (Linux).
 #
 # Usage: ./build-ipk.sh <version>
 set -e
@@ -37,13 +37,18 @@ cp "$PKG_DIR/unifi-gateway.init" "$WORK/data/etc/init.d/unifi-gateway"
 chmod 755 "$WORK/data/etc/init.d/unifi-gateway"
 cp "$ROOT_DIR/conf/unifi-gateway.sample.conf" "$WORK/data/etc/unifi-gateway/unifi-gateway.sample.conf"
 
+# Same modes whatever the checkout's umask
+find "$WORK/data" -type d -exec chmod 755 {} +
+find "$WORK/data" -type f -exec chmod 644 {} +
+chmod 755 "$WORK/data/usr/bin/unifi-gateway" "$WORK/data/etc/init.d/unifi-gateway"
+
 # ── Control metadata ───────────────────────────────────────────────
 mkdir -p "$WORK/control"
 cat > "$WORK/control/control" <<EOF
 Package: unifi-gateway
 Version: ${VERSION}
 Architecture: all
-Depends: python3, python3-psutil, python3-pycryptodome
+Depends: python3, python3-psutil, python3-cryptodome
 Maintainer: amd989 <amd989@users.noreply.github.com>
 Section: net
 Priority: optional
@@ -76,12 +81,14 @@ EOF
 chmod 755 "$WORK/control/prerm"
 
 # ── Assemble .ipk ─────────────────────────────────────────────────
-cd "$WORK/data" && tar czf "$WORK/data.tar.gz" .
-cd "$WORK/control" && tar czf "$WORK/control.tar.gz" .
+# OpenWRT's opkg wants a gzipped tar around the three parts. A Debian-style `ar` archive, which is what
+# a .deb is, fails with "Malformed package file". Everything belongs to root on the router.
+pack() { tar --format=gnu --numeric-owner --owner=0 --group=0 --sort=name -czf "$@"; }
+pack "$WORK/data.tar.gz" -C "$WORK/data" .
+pack "$WORK/control.tar.gz" -C "$WORK/control" .
 echo "2.0" > "$WORK/debian-binary"
 
 mkdir -p "$ROOT_DIR/dist"
-cd "$WORK" && ar r "$ROOT_DIR/dist/unifi-gateway_${VERSION}_all.ipk" \
-    debian-binary control.tar.gz data.tar.gz
+pack "$ROOT_DIR/dist/unifi-gateway_${VERSION}_all.ipk" -C "$WORK" ./debian-binary ./control.tar.gz ./data.tar.gz
 
 echo "Package created: dist/unifi-gateway_${VERSION}_all.ipk"

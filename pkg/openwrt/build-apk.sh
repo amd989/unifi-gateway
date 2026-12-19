@@ -1,17 +1,18 @@
 #!/bin/sh
 # Build an OpenWRT .apk (Alpine Package Keeper) from Python source files.
 # For OpenWRT 25.12+ which uses apk instead of opkg.
-# Ships pure Python — depends on python3 + python3-psutil + python3-pycryptodome.
+# Ships pure Python — depends on python3 + python3-psutil + python3-cryptodome (PyCryptodome).
 #
 # Usage: ./build-apk.sh <version>
 #
-# NOTE: Unlike Alpine's abuild, this builds the .apk by hand so we don't
-# need the full OpenWRT SDK.  An .apk is two gzipped tars concatenated:
-#   1) control.tar.gz  (.PKGINFO + scripts)
-#   2) data.tar.gz     (installed files)
+# OpenWRT uses apk-tools 3, whose packages are a binary format (ADB) that only `apk mkpkg` writes. The
+# gzipped tars of apk-tools 2 are rejected. Runs in an Alpine container, so this needs Docker and no SDK.
 set -e
 
 VERSION="${1:?Usage: build-apk.sh <version>}"
+# apk writes a pre-release as 1.2.0_rc1, not 1.2.0-rc1
+APK_VERSION="$(echo "$VERSION" | sed 's/-/_/')-r0"
+ALPINE_IMAGE="${ALPINE_IMAGE:-alpine:3.23}"
 PKG_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$PKG_DIR/../.." && pwd)"
 WORK="$(mktemp -d)"
@@ -39,29 +40,14 @@ cp "$PKG_DIR/unifi-gateway.init" "$WORK/data/etc/init.d/unifi-gateway"
 chmod 755 "$WORK/data/etc/init.d/unifi-gateway"
 cp "$ROOT_DIR/conf/unifi-gateway.sample.conf" "$WORK/data/etc/unifi-gateway/unifi-gateway.sample.conf"
 
-# ── Data archive ───────────────────────────────────────────────────
-cd "$WORK/data" && tar czf "$WORK/data.tar.gz" .
+# Same modes whatever the checkout's umask
+find "$WORK/data" -type d -exec chmod 755 {} +
+find "$WORK/data" -type f -exec chmod 644 {} +
+chmod 755 "$WORK/data/usr/bin/unifi-gateway" "$WORK/data/etc/init.d/unifi-gateway"
 
-# Calculate installed size (in bytes)
-INSTALLED_SIZE=$(du -sb "$WORK/data" | awk '{print $1}')
-
-# ── Control metadata (.PKGINFO) ───────────────────────────────────
+# ── Install scripts ────────────────────────────────────────────────
 mkdir -p "$WORK/control"
-cat > "$WORK/control/.PKGINFO" <<EOF
-pkgname = unifi-gateway
-pkgver = ${VERSION}-r0
-pkgdesc = UniFi Gateway Emulator — emulates a UniFi Gateway Lite to a UniFi Controller
-url = https://github.com/amd989/unifi-gateway
-size = ${INSTALLED_SIZE}
-arch = noarch
-license = MIT
-depend = python3
-depend = python3-psutil
-depend = python3-pycryptodome
-maintainer = amd989 <amd989@users.noreply.github.com>
-EOF
-
-cat > "$WORK/control/.post-install" <<'EOF'
+cat > "$WORK/control/post-install" <<'EOF'
 #!/bin/sh
 if [ ! -f /etc/unifi-gateway/unifi-gateway.conf ]; then
     cp /etc/unifi-gateway/unifi-gateway.sample.conf /etc/unifi-gateway/unifi-gateway.conf
@@ -71,21 +57,37 @@ fi
 echo "UniFi Gateway installed. Edit /etc/unifi-gateway/unifi-gateway.conf then run:"
 echo "  /etc/init.d/unifi-gateway start"
 EOF
-chmod 755 "$WORK/control/.post-install"
+chmod 755 "$WORK/control/post-install"
 
-cat > "$WORK/control/.pre-deinstall" <<'EOF'
+cat > "$WORK/control/pre-deinstall" <<'EOF'
 #!/bin/sh
 /etc/init.d/unifi-gateway stop 2>/dev/null || true
 /etc/init.d/unifi-gateway disable 2>/dev/null || true
 EOF
-chmod 755 "$WORK/control/.pre-deinstall"
+chmod 755 "$WORK/control/pre-deinstall"
 
-# ── Control archive ────────────────────────────────────────────────
-cd "$WORK/control" && tar czf "$WORK/control.tar.gz" .PKGINFO .post-install .pre-deinstall
-
-# ── Assemble .apk (control + data concatenated) ───────────────────
+# ── Assemble .apk ──────────────────────────────────────────────────
+# The files are copied inside the container so they belong to root in the package
 mkdir -p "$ROOT_DIR/dist"
-cat "$WORK/control.tar.gz" "$WORK/data.tar.gz" \
-    > "$ROOT_DIR/dist/unifi-gateway-${VERSION}-r0.apk"
+docker run --rm -i -v "$WORK:/work:ro" -e VERSION="$APK_VERSION" "$ALPINE_IMAGE" sh -e > "$WORK/package.apk" <<'EOF'
+cp -R /work/data /tmp/data
+chown -R 0:0 /tmp/data
+apk mkpkg \
+    --info "name:unifi-gateway" \
+    --info "version:$VERSION" \
+    --info "description:UniFi Gateway Emulator — emulates a UniFi Gateway Lite to a UniFi Controller" \
+    --info "arch:noarch" \
+    --info "license:MIT" \
+    --info "url:https://github.com/amd989/unifi-gateway" \
+    --info "maintainer:amd989 <amd989@users.noreply.github.com>" \
+    --info "depends:python3 python3-psutil python3-cryptodome" \
+    --script "post-install:/work/control/post-install" \
+    --script "pre-deinstall:/work/control/pre-deinstall" \
+    --files /tmp/data \
+    --output /tmp/package.apk >&2
+cat /tmp/package.apk
+EOF
+[ -s "$WORK/package.apk" ] || { echo "apk mkpkg produced no package" >&2; exit 1; }
+cp "$WORK/package.apk" "$ROOT_DIR/dist/unifi-gateway-${APK_VERSION}.apk"
 
-echo "Package created: dist/unifi-gateway-${VERSION}-r0.apk"
+echo "Package created: dist/unifi-gateway-${APK_VERSION}.apk"
