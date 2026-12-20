@@ -333,7 +333,7 @@ class OPNsenseApiCollector(RemoteCollector):
                 logger.error('OPNsense API: %s - check the API key and secret', e)
             elif e.status == 403:
                 logger.error('OPNsense API: %s - the API user lacks the privilege for this page '
-                             '(see README "Deploy with Docker against OPNsense", step 1)', e)
+                             '(step 1 of https://github.com/amd989/unifi-gateway/wiki/OPNsense-with-Docker)', e)
             elif e.kind == 'tls':
                 logger.error('OPNsense API: %s - check the certificate settings (cert_sha256 / verify_ssl)', e)
             elif e.kind == 'redirect':
@@ -426,7 +426,7 @@ class OPNsenseApiCollector(RemoteCollector):
             if e.status in (403, 404):
                 if not self._traffic_denied:
                     logger.error('OPNsense API: %s - no client traffic: the API user needs the "Diagnostics: Network '
-                                 'Insight" privilege (README "Showing client traffic in UniFi")', e)
+                                 'Insight" privilege (https://github.com/amd989/unifi-gateway/wiki/OPNsense-Networks-VPN-and-Traffic)', e)
                 self._traffic_denied = True
                 self._traffic_next = now + self.TRAFFIC_DENIED_RETRY
             else:
@@ -528,7 +528,7 @@ class OPNsenseApiCollector(RemoteCollector):
             if e.status in (403, 404):
                 if not self._wg_retry:
                     logger.error('OPNsense API: %s - no VPN status: the API user needs the WireGuard status '
-                                 'privilege (README "Showing OPNsense WireGuard users in UniFi")', e)
+                                 'privilege (https://github.com/amd989/unifi-gateway/wiki/OPNsense-Networks-VPN-and-Traffic)', e)
                 self._wg_retry = time.time() + self.WG_DENIED_RETRY
                 self.data['vpn'] = []
             else:
