@@ -5,6 +5,7 @@ Addresses and MACs are documentation values (RFC 5737, locally administered MACs
 an RB5009 on RouterOS 7.25."""
 import configparser
 import copy
+import json
 import logging
 import pathlib
 import re
@@ -200,15 +201,17 @@ class TestClient:
         assert make_client(ros_config)
 
 
-    def test_readme_example_loads(self, tmp_path):
-        readme = (pathlib.Path(__file__).parent.parent / 'README.md').read_text(encoding='utf-8')
-        example = next(b for b in re.findall(r'```ini\n(.*?)```', readme, re.S) if '[routeros]' in b)
+    def test_sample_config_loads(self, tmp_path):
+        path = pathlib.Path(__file__).parent.parent / 'conf' / 'unifi-gateway.routeros.sample.conf'
+        example = re.sub(r'^# (\w+ = )', r'\1', path.read_text(encoding='utf-8'), flags=re.M)  # every option on
         secret = tmp_path / 'pw'
         secret.write_text('pw\n')
-        example = example.replace('/run/secrets/routeros-pw', str(secret)).replace('AB:CD:...', 'AB:' * 31 + 'AB')
+        example = example.replace('/run/secrets/routeros-password', str(secret)).replace('AB:CD:...', 'AB:' * 31 + 'AB')
         cfg = configparser.RawConfigParser()    # as unifi_gateway.py reads it: no comments after a value
         cfg.read_string(example)
-        assert make_client(cfg).base_url == 'https://192.168.88.1'
+        client = make_client(cfg)
+        assert client.base_url == 'https://192.168.88.1' and client.timeout == 10
+        assert [p['ifname'] + p['type'] for p in json.loads(cfg.get('gateway', 'ports'))] == ['eth0lan', 'eth1wan']
 
 
 class TestCollector:

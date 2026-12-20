@@ -1,7 +1,7 @@
 # UniFi gateway emulator for OPNsense, configured entirely through environment variables.
 # Runs on any Docker host (or Dokploy / Portainer / Coolify): no config file, no host networking,
 # no published ports. Set the variables in your platform's environment editor or in a .env file
-# next to this file. Guide: README, "Deploy with Docker against OPNsense".
+# next to this file. Guide: https://github.com/amd989/unifi-gateway/wiki/OPNsense-with-Docker
 
 services:
   unifi-gateway:
@@ -17,19 +17,19 @@ services:
       OPNSENSE_API_KEY_FILE: ${OPNSENSE_API_KEY_FILE:-}
       OPNSENSE_API_KEY: ${OPNSENSE_API_KEY:-}
       OPNSENSE_API_SECRET: ${OPNSENSE_API_SECRET:-}
-      # OPNsense's self-signed certificate: pin its SHA-256 fingerprint (README, step 3)
+      # OPNsense's self-signed certificate: pin its SHA-256 fingerprint (guide, step 3)
       OPNSENSE_CERT_SHA256: ${OPNSENSE_CERT_SHA256:-}
       OPNSENSE_VERIFY_SSL: ${OPNSENSE_VERIFY_SSL:-true}
       OPNSENSE_DHCP_BACKEND: ${OPNSENSE_DHCP_BACKEND:-auto}
       OPNSENSE_WAN_GATEWAY: ${OPNSENSE_WAN_GATEWAY:-}
-      # Show WireGuard users in UniFi: the OPNsense device, e.g. wg1 (README)
+      # Show WireGuard users in UniFi: the OPNsense device, e.g. wg1 (wiki: OPNsense-Networks-VPN-and-Traffic)
       OPNSENSE_WIREGUARD: ${OPNSENSE_WIREGUARD:-}
-      # Show each client's traffic in UniFi: needs NetFlow on OPNsense (README)
+      # Show each client's traffic in UniFi: needs NetFlow on OPNsense (same page)
       OPNSENSE_CLIENT_TRAFFIC: ${OPNSENSE_CLIENT_TRAFFIC:-}
       # Controller inform URL: the container adopts itself once you click Adopt in the controller
       UNIFI_ADOPT_URL: ${UNIFI_ADOPT_URL:?UNIFI_ADOPT_URL is required}
       # Emulated model: uxg = Gateway Lite (default), usg = UniFi Security Gateway (deprecated).
-      # Changing it on an adopted device means adopting again (README, "Choosing the emulated model").
+      # Changing it on an adopted device means adopting again (wiki: Emulated-Model).
       UNIFI_GW_MODEL: ${UNIFI_GW_MODEL:-}
       UNIFI_GW_DEVICE: ${UNIFI_GW_DEVICE:-}
       UNIFI_GW_DEVICE_DISPLAY: ${UNIFI_GW_DEVICE_DISPLAY:-}

@@ -4,7 +4,8 @@ Applies the DHCP pool (start, limit, lease time) and IPv4 static reservations fr
 controller's ``system_cfg`` to OpenWrt's /etc/config/dhcp. Both payload formats are
 understood: the USG tree (``service.dhcp-server.shared-network-name``) and the UniFi OS
 "udapi" format (``udapi.services.dhcpServers``) sent to UniFi OS gateways such as the UXG.
-Everything else in ``system_cfg`` is ignored. Off by default; see the README ([openwrt]).
+Everything else in ``system_cfg`` is ignored. Off by default; see the wiki page
+OpenWrt-DHCP-Sync.
 
 Safety rules: only one configured subnet is touched, only reservations this sync created
 or adopted (marked ``unifi_managed``) are changed or removed, conflicts with hand-made
