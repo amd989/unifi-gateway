@@ -349,12 +349,17 @@ def _build_mac_table(dc):
     clients = [(host, 1) for host in dc.data.get('host_table', [])]
     for net in dc.data.get('networks', []):
         clients += [(host, net['vlan']) for host in net.get('host_table', [])]
+    traffic = dc.data.get('client_traffic')
     table = []
     for host, vlan in clients:
         entry = {'mac': host['mac'], 'ip': host['ip'], 'vlan': vlan, 'age': host.get('age', 0),
                  'uptime': host.get('uptime', 0), 'static': False}
         if host.get('hostname'):
             entry['hostname'] = host['hostname']
+        if traffic is not None:
+            # Growing counters, seen from the client: rx = download. The controller turns them into speed and usage.
+            counters = traffic.get(host['mac'], {})
+            entry['rx_bytes'], entry['tx_bytes'] = int(counters.get('rx', 0)), int(counters.get('tx', 0))
         table.append(entry)
     return table
 

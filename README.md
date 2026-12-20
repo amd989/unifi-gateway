@@ -27,44 +27,54 @@ Your UniFi APs, switches, and other devices continue connecting to the controlle
 
 ## Installation
 
-### Debian / Ubuntu (apt)
+Packages are served from [packages.alejandro.md](https://packages.alejandro.md/index.html). One setup script detects your package manager
+and adds the repository.
+
+> **Installed from `amd989.github.io/unifi-gateway`?** On Debian, RHEL/Rocky/Fedora and FreeBSD, a normal upgrade
+> brings you to the current version and switches you to the new repository. On OpenWRT, run the setup script below.
+
+### Debian (apt)
+
+Debian 12 (bookworm) and 13 (trixie), on amd64, arm64 and armhf:
 
 ```bash
-curl -fsSL https://amd989.github.io/unifi-gateway/setup-apt.sh | sudo bash
+curl -fsSL https://packages.alejandro.md/setup.sh | sudo sh
 sudo apt install unifi-gateway
 ```
+
+On other releases, Ubuntu included, download the `.deb` from [Releases](https://github.com/amd989/unifi-gateway/releases).
 
 ### RHEL / Rocky / Fedora (dnf)
 
 ```bash
-curl -fsSL https://amd989.github.io/unifi-gateway/setup-rpm.sh | sudo bash
+curl -fsSL https://packages.alejandro.md/setup.sh | sudo sh
 sudo dnf install unifi-gateway
 ```
 
-### OpenWRT
+### FreeBSD / OPNSense / pfSense (pkg)
 
-The OpenWRT packages ship pure Python source and depend on `python3`, `python3-psutil`, and `python3-pycryptodome` from the OpenWRT feeds — keeping the package tiny for flash-constrained devices.
+As root:
 
 ```bash
-# Auto-detects apk (25.12+) or opkg (older)
-curl -fsSL https://amd989.github.io/unifi-gateway/setup-openwrt.sh | sh
+fetch -qo - https://packages.alejandro.md/setup.sh | sh
+pkg install unifi-gateway
 ```
 
-Then install with whichever package manager your version uses:
+The FreeBSD repository isn't signed, so `pkg` can't verify its packages.
+
+### OpenWRT
+
+Use 0.5.2 or newer: `opkg` and `apk` reject the packages of earlier releases. They ship pure Python source and take
+`python3`, `python3-psutil` and `python3-cryptodome` from the OpenWRT feeds, which keeps the package itself tiny.
 
 ```bash
+wget -qO - https://packages.alejandro.md/setup.sh | sh
+
 # OpenWRT 25.12+ (apk)
 apk add unifi-gateway
 
 # OpenWRT pre-25.12 (opkg)
 opkg install unifi-gateway
-```
-
-### FreeBSD / OPNSense / pfSense (pkg)
-
-```bash
-curl -fsSL https://amd989.github.io/unifi-gateway/setup-pkg.sh | sudo sh
-sudo pkg install unifi-gateway
 ```
 
 ### Docker
@@ -114,8 +124,8 @@ Edit `conf/unifi-gateway.conf`:
 
 ```ini
 [gateway]
-# Map UniFi logical ports to your real system interfaces
-ports = [ { "ifname": "eth0", "name": "WAN", "type": "wan", "realif": "eth0" }, { "ifname": "eth1", "name": "LAN", "type": "lan", "realif": "br-lan" } ]
+# Map the Gateway Lite's ports to your real system interfaces: eth0 = LAN, eth1 = WAN
+ports = [ { "ifname": "eth0", "name": "LAN", "type": "lan", "realif": "br-lan" }, { "ifname": "eth1", "name": "WAN", "type": "wan", "realif": "eth0" } ]
 
 # Your LAN-side IP and MAC (how the controller identifies this device)
 lan_ip = 192.168.1.1
@@ -123,6 +133,8 @@ lan_mac = aa:bb:cc:dd:ee:ff
 ```
 
 The `realif` values must match your actual system interface names (check with `ip link` on Linux or `ifconfig` on FreeBSD).
+`ifname` is the emulated port, so it stays `eth0` for the LAN and `eth1` for the WAN whatever your interfaces are called.
+An existing USG setup (`device = UGW3`) has them the other way round: `eth0` is the WAN and `eth1` the LAN.
 
 ### 3. Adopt to controller
 
@@ -157,7 +169,7 @@ python unifi_gateway.py restart
 The daemon works with OpenWRT's default dnsmasq DHCP server. Typical interface mapping:
 
 ```ini
-ports = [ { "ifname": "eth0", "name": "WAN", "type": "wan", "realif": "eth0" }, { "ifname": "eth1", "name": "LAN", "type": "lan", "realif": "br-lan" } ]
+ports = [ { "ifname": "eth0", "name": "LAN", "type": "lan", "realif": "br-lan" }, { "ifname": "eth1", "name": "WAN", "type": "wan", "realif": "eth0" } ]
 ```
 
 DHCP leases are auto-detected at `/tmp/dhcp.leases`.
@@ -169,7 +181,7 @@ The daemon auto-detects FreeBSD and uses `arp -an` for the neighbor table, `nets
 Typical interface mapping (check your interfaces with `ifconfig`):
 
 ```ini
-ports = [ { "ifname": "eth0", "name": "WAN", "type": "wan", "realif": "vmx0" }, { "ifname": "eth1", "name": "LAN", "type": "lan", "realif": "vmx1" } ]
+ports = [ { "ifname": "eth0", "name": "LAN", "type": "lan", "realif": "vmx1" }, { "ifname": "eth1", "name": "WAN", "type": "wan", "realif": "vmx0" } ]
 dhcp_lease_file = /var/db/kea/kea-leases4.csv
 dhcp_lease_format = kea
 ```
@@ -283,6 +295,16 @@ What you need:
 - A current OPNsense release. This was developed against the 26.x API; older releases may lack some endpoints (Dnsmasq DHCP leases, for example, only exist since Dnsmasq became a DHCP server). The endpoints used are listed under [OPNsense API reference](#opnsense-api-reference).
 - A UniFi Network controller, self-hosted or on a UniFi OS console, with **no real UniFi gateway** adopted on the same site.
 
+**Already running the emulator on the router?** Both would report as the same gateway (they use the LAN's MAC), so
+retire the old one first:
+
+1. In the controller, remove (**forget**) the gateway, while the old emulator is still running if possible.
+2. Uninstall the old emulator, on OPNsense with `service unifi_gateway stop` and then `pkg delete unifi-gateway`. Only
+   disabling the service isn't enough: installing or upgrading the package enables it again. If you run it from source,
+   remove whatever starts it.
+3. Follow the steps below and adopt the new gateway. If the old one was a USG, also check for a
+   [duplicate WAN network](#duplicate-wan-network-after-switching-models).
+
 ### 1. Create an API user in OPNsense
 
 1. **System → Access → Users → Add**. Name it, for example, `unifi-gateway`, set a long random password (it is never used to sign in), and save.
@@ -323,6 +345,8 @@ services:
       OPNSENSE_WAN_GATEWAY: ${OPNSENSE_WAN_GATEWAY:-}
       # Show WireGuard users in UniFi: the OPNsense device, e.g. wg1 (README)
       OPNSENSE_WIREGUARD: ${OPNSENSE_WIREGUARD:-}
+      # Show each client's traffic in UniFi: needs NetFlow on OPNsense (README)
+      OPNSENSE_CLIENT_TRAFFIC: ${OPNSENSE_CLIENT_TRAFFIC:-}
       # Controller inform URL: the container adopts itself once you click Adopt in the controller
       UNIFI_ADOPT_URL: ${UNIFI_ADOPT_URL:?UNIFI_ADOPT_URL is required}
       # Emulated model: uxg = Gateway Lite (default), usg = UniFi Security Gateway (deprecated).
@@ -374,16 +398,20 @@ UNIFI_ADOPT_URL=http://192.168.1.10:8080/inform
 # OPNSENSE_DHCP_BACKEND=kea          # auto (default), kea, dnsmasq, isc, none
 # OPNSENSE_WAN_GATEWAY=WAN_DHCP      # gateway name whose latency is reported
 # OPNSENSE_WIREGUARD=wg1             # show WireGuard users in UniFi, see below
-# UNIFI_GW_PORTS='[{"ifname":"eth0","name":"WAN","type":"wan","realif":"wan"},{"ifname":"eth1","name":"LAN","type":"lan","realif":"lan"},{"ifname":"eth2","name":"IOT","type":"lan2","realif":"opt1"}]'
+# OPNSENSE_CLIENT_TRAFFIC=true       # show each client's traffic in UniFi, see below
+# UNIFI_GW_ISP_NAME="Your ISP"       # label shown for the WAN in UniFi
+# UNIFI_GW_PORTS='[{"ifname":"eth0","name":"LAN","type":"lan","realif":"opt1"},{"ifname":"eth1","name":"WAN","type":"wan","realif":"wan"}]'
 # UNIFI_GW_LAN_MAC=aa:bb:cc:dd:ee:ff # default: read from OPNsense's first LAN port
 # UNIFI_GW_IMAGE=ghcr.io/amd989/unifi-gateway:X.Y.Z   # pin a release
 # UNIFI_GW_LOG_LEVEL=DEBUG
 ```
 
 - **Inform URL:** `http://<controller-ip>:8080/inform`, for both a self-hosted Network application and a UniFi OS console.
-- **Ports:** by default WAN is OPNsense's `wan` interface and LAN is `lan`. To add VLANs or other LANs, set
+- **Ports:** by default WAN is OPNsense's `wan` interface and LAN is `lan`. To use other interfaces, set
   `UNIFI_GW_PORTS` and wrap the JSON in single quotes. `realif` is the device (`igc0`, `vlan01`) or identifier
-  (`wan`, `lan`, `opt1`) shown in **Interfaces → Overview**; `ifname` is the UniFi side and must be `eth0`, `eth1`, `eth2`…
+  (`wan`, `lan`, `opt1`) shown in **Interfaces → Overview**; `ifname` is the UniFi side: `eth0` is the Gateway Lite's
+  LAN and `eth1` its WAN. VLANs and other LANs don't need a port, see
+  [Showing other OPNsense networks](#showing-other-opnsense-networks-vlans-dmz-in-unifi).
 - **LAN IP and MAC:** if you don't set them, they're read from OPNsense's first LAN port at start. The controller
   identifies the gateway by that MAC.
 - **HTTPS certificate:** OPNsense's web GUI uses a self-signed certificate by default, which fails the default
@@ -433,7 +461,7 @@ The controller can't change an adopted device's model, so the USG has to be remo
 2. Delete the `unifi-gateway-data` volume (Dokploy: the service's volumes; Compose: `docker compose down -v`).
 3. Set `UNIFI_GW_MODEL=uxg` (or remove it, if it was `usg`) and deploy again.
 4. Adopt the new Gateway Lite in the controller (step 5).
-5. Check that the controller didn't create a second WAN network (see below).
+5. Check that the controller didn't create a [second WAN network](#duplicate-wan-network-after-switching-models).
 
 Without Docker: stop the daemon after step 1, set `device`, `device_display`, `firmware` and `ports` as in
 [How the Gateway Lite emulation works](#how-the-gateway-lite-emulation-works) (the WAN moves from `eth0` to `eth1`),
@@ -441,13 +469,78 @@ set `is_adopted = False`, remove `key` from `[gateway]` and everything under `[p
 
 Network settings such as DHCP ranges are stored in the controller, not in the gateway.
 
-**Duplicate WAN network after switching models.** Seen with UniFi Network 10.6.109 on UniFi OS Server: forgetting
-the USG leaves its WAN network ("Internet 1") behind, and adopting the Gateway Lite creates a second one in the same
-WAN group. The gateway works and reports data, but the dashboard shows nothing about it and the Internet page is
-missing: `/proxy/network/v2/api/site/default/aggregated-dashboard` and `.../wan/enriched-configuration` return
-HTTP 500, and `.../wan/load-balancing/status` lists "Internet 1" twice. The controller refuses to delete or edit
-either network (`api.err.NoDelete`, `api.err.NoEdit`), so remove the stale one in its database. Back up the
-controller first (Settings → Control Plane → Backups), then on the UniFi OS Server host:
+##### Duplicate WAN network after switching models
+
+Removing the USG can leave its WAN network ("Internet 1") behind, and adopting the Gateway Lite then creates a second
+one in the same WAN group. It doesn't always happen: some controllers reuse the existing WAN. Look in
+**Settings → Internet**. With one WAN there's nothing to do. With a duplicate, the gateway still works and reports data, but:
+
+| Seen with | What you see |
+|---|---|
+| UniFi Network 10.1.89, self-hosted in Docker | the Internet page lists the same WAN twice, as if load balanced |
+| UniFi Network 10.6.109 on UniFi OS Server | the dashboard shows nothing about the gateway and the Internet page is missing: `/proxy/network/v2/api/site/default/aggregated-dashboard` and `.../wan/enriched-configuration` return HTTP 500, and `.../wan/load-balancing/status` lists "Internet 1" twice |
+
+The controller refuses to delete or edit either network (`api.err.NoDelete`, `api.err.NoEdit`), so the old one has to be
+removed in its database. Download a controller backup first (Settings → Control Plane → Backups). Your APs and switches
+keep working while the controller restarts.
+
+**Docker, with the `linuxserver/unifi-network-application` image and a separate MongoDB container.** Save this as
+`unifi-wan.sh` on the Docker host. It reads the database address from the controller's own settings:
+
+<details>
+<summary><code>unifi-wan.sh</code></summary>
+
+```sh
+#!/bin/sh
+# check: list the controller's WAN networks, change nothing
+# fix:   back up, stop the controller, remove the WAN a deleted USG left, start the controller
+set -eu
+CTRL=${CTRL:-unifi-network-application} DB=${DB:-unifi-db}
+URI=$(docker exec "$CTRL" sed -n 's/^db\.mongo\.uri=//p' /config/data/system.properties |
+  sed -e 's/\\//g' -e 's#@[^@/?]*/#@127.0.0.1:27017/#')
+[ -n "$URI" ] || { echo "no database address found in $CTRL"; exit 1; }
+run() { docker exec -i "$DB" mongosh "$URI" --quiet --file /dev/stdin; }
+check() {
+  run <<'JS'
+const w = db.networkconf.find({purpose: "wan"}).toArray();
+print(w.length + " WAN network(s)");
+w.forEach(n => print("-", n.name, "|", n.wan_networkgroup, "| made for", n.routing_table_id ? "the Gateway Lite" : "the old USG"));
+JS
+}
+case "${1:-check}" in
+check) check ;;
+fix)
+  OUT="unifi-before-wan-fix-$(date +%Y%m%d-%H%M%S).gz"
+  (umask 077; docker exec "$DB" mongodump --uri="$URI" --quiet --archive --gzip > "$OUT")
+  [ -s "$OUT" ] || { echo "backup failed, nothing changed"; exit 1; }
+  echo "backup: $OUT"
+  trap 'docker start "$CTRL" >/dev/null && echo "controller started"' EXIT
+  docker stop -t 60 "$CTRL" >/dev/null && echo "controller stopped"
+  run <<'JS'
+const w = db.networkconf.find({purpose: "wan", wan_networkgroup: "WAN"}).toArray();
+const old = w.filter(n => !n.routing_table_id), cur = w.filter(n => n.routing_table_id);
+if (old.length === 1 && cur.length === 1 && String(old[0].site_id) === String(cur[0].site_id))
+  print("removed: " + db.networkconf.deleteOne({_id: old[0]._id}).deletedCount);
+else
+  print("nothing changed: expected 1 old and 1 new WAN, found " + old.length + " and " + cur.length);
+JS
+  check ;;
+*) echo "usage: $0 check|fix"; exit 1 ;;
+esac
+```
+
+</details>
+
+```bash
+sh unifi-wan.sh check   # lists the WAN networks, changes nothing
+sh unifi-wan.sh fix     # backs up the database, stops the controller, removes the old WAN, starts the controller
+```
+
+If your containers have other names than `unifi-network-application` and `unifi-db`, put them in front:
+`CTRL=<controller> DB=<mongodb> sh unifi-wan.sh check`. `fix` only deletes something when it finds exactly one old and
+one new WAN. The backup it writes (`unifi-before-wan-fix-*.gz`) contains the controller's settings, so keep it private.
+
+**UniFi OS Server.** On its host:
 
 ```bash
 cd /
@@ -461,8 +554,12 @@ db.networkconf.find({purpose: "wan"}, {name: 1, wan_networkgroup: 1, routing_tab
 db.networkconf.deleteOne({_id: ObjectId("<id of the old entry>")})
 ```
 
-Then restart UniFi OS Server (`sudo -u uosserver podman restart uosserver`). Restoring a controller backup from before
-the first adoption and adopting again also works, but loses all later controller changes.
+Then restart UniFi OS Server (`sudo -u uosserver podman restart uosserver`).
+
+Restoring a controller backup from before the first adoption and adopting again also works, but loses all later
+controller changes.
+
+#### Checking the API key
 
 To check the key before deploying, from the Docker host:
 
@@ -525,7 +622,8 @@ WAN IP, throughput, latency and clients within a minute.
 
 | Symptom | Cause |
 |---|---|
-| Gateway Lite adopted and reporting, but the dashboard shows nothing about the gateway and there's no Internet page | a duplicate WAN network left over from a previous model: see "Duplicate WAN network after switching models" in [Choosing the emulated model](#choosing-the-emulated-model) |
+| Gateway Lite adopted and reporting, but the Internet page lists the WAN twice, or there's no Internet page and the dashboard shows nothing about the gateway | a [duplicate WAN network](#duplicate-wan-network-after-switching-models) left over from a USG |
+| uptime, traffic or client statistics still empty right after adopting | the controller writes its statistics with a delay: the first ones take about 10 to 15 minutes |
 | still shows as a USG after setting `UNIFI_GW_MODEL=uxg` | check the first log line, `unifi-gateway build <sha>, emulating …`. If it says `UGW3` or doesn't appear, the old image or compose file is still in use: redeploy (or update a pasted compose file). If it says `UXG`, the controller still has the adopted USG record for this MAC: forget it and delete the volume (see [Choosing the emulated model](#choosing-the-emulated-model)) |
 | the WAN1 panel shows your LAN IP and MAC, or the log warns `The WAN port is eth0, but the controller expects …` | the port layout doesn't match the model: the USG expects the WAN on `eth0`, the Gateway Lite on `eth1`. The default layouts follow `UNIFI_GW_MODEL` by themselves; if you set `UNIFI_GW_PORTS`, put the WAN on the port the model expects |
 | `Using platform collector: linux`, then `No [gateway] ports configured` | Dokploy deployed `./docker-compose.yml` instead of `./docker-compose.opnsense.yml`: fix the Compose Path (step 4) |
@@ -569,6 +667,7 @@ They're logged as unavailable.
 | Uptime, memory, hostname | `/api/diagnostics/system/system_time`, `system_resources`, `system_information` | Lobby: Dashboard |
 | CPU (sampled every `cpu_interval`, default 60 s) | `/api/diagnostics/activity/get_activity` | Diagnostics: System Activity |
 | WireGuard users (only with `wireguard` set) | `/api/wireguard/service/show` | the WireGuard *status* page |
+| Traffic per client (only with `client_traffic` on) | `/api/diagnostics/networkinsight/get_metadata`, `top/FlowSourceAddrTotals/…` | Diagnostics: Network Insight |
 
 OPNsense privileges are per page, not read-only: some of these (Kea, Gateways) also allow changes through
 the API. Only grant the DHCP privilege for the server you use, and keep the key secret.
@@ -591,6 +690,7 @@ Options go in an `[opnsense]` section (see `conf/unifi-gateway.opnsense.sample.c
 | `latency_source` | | `gateway` | `gateway` (dpinger) or `ping` (from the container) |
 | `nameservers` | `OPNSENSE_NAMESERVERS` | *(DNS received on WAN, else LAN IP)* | Comma-separated |
 | `wireguard` | `OPNSENSE_WIREGUARD` | *(off)* | WireGuard devices whose users to show, e.g. `wg1` or `wg1,wg2`. Each is matched to the UniFi server with the same port; `wg1=2` picks UniFi's server 2 instead. See [below](#showing-opnsense-wireguard-users-in-unifi) |
+| `client_traffic` | `OPNSENSE_CLIENT_TRAFFIC` | `false` | Show each client's traffic, from OPNsense's NetFlow data. See [below](#showing-client-traffic-in-unifi) |
 | `cpu_interval` | | `60` | Seconds between CPU samples (runs `top` on OPNsense for ~2 s); `0` disables |
 
 #### Showing other OPNsense networks (VLANs, DMZ) in UniFi
@@ -624,6 +724,34 @@ always listed, and shows as offline while that peer isn't connected.
 
 A peer counts as connected while OPNsense reports it `online`, or had a handshake in the last 3 minutes. WireGuard
 keeps no session start, so the uptime counts from when the emulator first saw the peer connected.
+
+#### Showing client traffic in UniFi
+
+Optional, and only for the Gateway Lite model. UniFi's client list shows each client's download, upload and usage, taken
+from OPNsense's NetFlow data.
+
+**Without it, every client shows 0 bps, WiFi clients included.** While a UniFi OS gateway such as the Gateway Lite is
+connected, UniFi takes live speeds from the gateway only, even for clients of your access points. WiFi details (band,
+channel, signal) still come from the access point.
+
+1. In OPNsense, go to Reporting → NetFlow:
+   - **Listening interfaces**: the WAN and every network whose clients you want to see.
+   - **WAN interfaces**: the WAN. Without this, downloads are counted for the router instead of the client.
+   - **Capture local**: on.
+
+   NetFlow uses some CPU and disk space on the router.
+2. Give the emulator's user the **Diagnostics: Network Insight** privilege. It shows which addresses your clients talk
+   to; the emulator only reads the totals per client. The *Netflow configuration* privilege isn't needed.
+3. Set `OPNSENSE_CLIENT_TRAFFIC=true` and deploy.
+
+What to expect:
+
+- **Usage is right, speed is an average.** OPNsense processes the data every few minutes, and the emulator spreads it
+  over 5 minutes. A long transfer is only recorded when it ends, or after NetFlow's *active timeout* (30 minutes by
+  default), so its speed shows up late.
+- Counting starts when the emulator starts. Traffic recorded while it was stopped isn't added.
+- Only IPv4, and only traffic that goes through OPNsense: two devices on the same network talk to each other directly.
+- If the log says `OPNsense has recorded no NetFlow data`, check step 1.
 
 
 ## Docker
@@ -664,7 +792,8 @@ Packages automatically install and enable the service. After configuring, just s
 | rc.d (FreeBSD/OPNSense) | `sudo service unifi_gateway start` | `tail -f /var/log/unifi-gateway.log` |
 | procd (OpenWRT) | `/etc/init.d/unifi-gateway start` | `logread -e unifi-gateway` |
 
-Updates are handled by your package manager: `apt upgrade`, `dnf upgrade`, `opkg upgrade`, `apk upgrade`, or `pkg upgrade`.
+Updates are handled by your package manager: `apt upgrade`, `dnf upgrade`, or `pkg upgrade`. On OpenWRT, use
+`apk upgrade unifi-gateway` (25.12+) or `opkg upgrade unifi-gateway`.
 
 ## Configuration Reference
 
@@ -675,6 +804,7 @@ Updates are handled by your package manager: `apt upgrade`, `dnf upgrade`, `opkg
 | `UNIFI_GW_CONFIG` | `conf/unifi-gateway.conf` | Path to config file |
 | `UNIFI_GW_LOG_LEVEL` | `DEBUG` | Log level (DEBUG, INFO, WARNING, ERROR) |
 | `UNIFI_GW_LOG_FILE` | *(stderr)* | Log to file instead of stderr |
+| `UNIFI_GW_UNHANDLED_LOG` | `unhandled_commands.json` next to the config file | Where controller requests the daemon doesn't act on are recorded. The file can contain secrets |
 | `UNIFI_ADOPT_URL` | *(none)* | Controller inform URL for automatic adoption on start |
 | `UNIFI_ADOPT_KEY` | *(none)* | Auth key for auto-adoption (optional, rarely needed) |
 | `UNIFI_GW_MODEL` | `uxg` for new installs | Emulated model preset: `uxg` (Gateway Lite) or `usg` (deprecated). Sets `device`, `device_display`, a starting `firmware` (kept once the controller upgrades it) and the default port layout |
@@ -803,7 +933,10 @@ The config arrives as `setparam` → `system_cfg`, a JSON string `{"udapi": {...
 `udapi.services.dhcpServers[]` holds each network's pool, lease time, DNS, domain, options and
 `staticLeases[{"id": MAC, "addresses": [IP]}]`. It's recorded in `unhandled_commands.json` and contains secrets
 (tokens, certificates, password hashes). Moving an existing USG to UXG means forgetting the device and adopting
-it again. Tested against UniFi Network 10.6.109 only, not UniFi OS Server or Network 11.
+it again.
+
+Tested against self-hosted UniFi Network 10.1.89 and 10.6.109. It has also been used on UniFi OS Server with 10.6.109,
+where a [duplicate WAN network](#duplicate-wan-network-after-switching-models) had to be removed. Network 11 is untested.
 
 ## Speed Test
 
@@ -821,7 +954,9 @@ Results are saved to `speedtest.json` and reported in the next inform cycle.
 |---|---|
 | `unifi_gateway.py` | Entry point, inform loop, controller response handling, adoption |
 | `unifi_protocol.py` | TNBU binary protocol: AES-CBC/GCM encryption, zlib/snappy compression, JSON payload construction |
-| `datacollector.py` | Cross-platform data collection via psutil (Linux + FreeBSD), with platform-specific fallbacks |
+| `collectors/` | Data collection: one collector per platform (Linux, OpenWrt, FreeBSD, OPNsense, pfSense) on a shared psutil base, and `opnsense-api`, which reads OPNsense over its REST API from another host |
+| `provisioners/` | Applies controller settings to the router: the optional [OpenWrt DHCP sync](#openwrt-dhcp-from-the-controller-optional-off-by-default) |
+| `datacollector.py` | Compatibility wrapper around `collectors/` |
 | `tools.py` | Helper functions for building `if_table` and `network_table` structures |
 | `tlv.py` | TLV encoding for UDP discovery packets |
 | `daemon.py` | Unix daemon (double-fork, PID file) |

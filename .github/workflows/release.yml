@@ -163,7 +163,7 @@ jobs:
 
   build-openwrt:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -180,6 +180,11 @@ jobs:
         run: |
           chmod +x pkg/openwrt/build-apk.sh
           ./pkg/openwrt/build-apk.sh "${{ steps.version.outputs.version }}"
+
+      - name: Install both on OpenWRT
+        run: |
+          sh pkg/openwrt/test-install.sh dist/*.ipk
+          sh pkg/openwrt/test-install.sh dist/*.apk
 
       - name: Upload ipk
         uses: actions/upload-artifact@v4

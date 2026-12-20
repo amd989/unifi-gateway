@@ -27,6 +27,8 @@ Endpoints used (all GET, read-only):
     /api/diagnostics/system/system_information   hostname
     /api/diagnostics/activity/get_activity       CPU (top header), polled less often
     /api/wireguard/service/show                  WireGuard peers (only with the `wireguard` option)
+    /api/diagnostics/networkinsight/get_metadata, top/FlowSourceAddrTotals/...
+                                                 NetFlow bytes per client (only with the `client_traffic` option)
 """
 import ipaddress
 import json
@@ -248,6 +250,14 @@ class OPNsenseApiCollector(RemoteCollector):
     SYSINFO_TTL = 3600
     WG_ONLINE = 180         # WireGuard renews the handshake of an active peer within this many seconds
     WG_DENIED_RETRY = 300
+    TRAFFIC_INTERVAL = 30       # how often to ask whether OPNsense processed new flows (it does every few minutes)
+    TRAFFIC_DENIED_RETRY = 300
+    TRAFFIC_STALLED = 1800      # no new flows for this long: NetFlow is probably off
+    TRAFFIC_SPREAD = 300        # seconds over which newly reported bytes are added to a client's counters
+    # Window the totals are read over. A flow is only recorded when it ends, or after NetFlow's active timeout
+    # (30 minutes by default), and then counts towards the time it ran: the window must reach back further than that.
+    # OPNsense keeps 5-minute totals for an hour.
+    TRAFFIC_WINDOW = (2400, 3000)
 
     def __init__(self, config):
         self.config = config
@@ -268,6 +278,15 @@ class OPNsenseApiCollector(RemoteCollector):
         self._wg_peers = {}     # (device, public key) -> when first seen online, last counters and their time
         self._wg_retry = 0
         self._wg_hinted = set()     # devices we already said have no server in UniFi
+        self._traffic = parse_bool(self.opt('client_traffic', 'OPNSENSE_CLIENT_TRAFFIC'))
+        self._traffic_next = 0
+        self._traffic_denied = False
+        self._traffic_stalled = False
+        self._traffic_sync = (None, time.time())    # OPNsense's last_sync, when it last changed
+        self._traffic_start = None  # start of the window the totals are read over
+        self._traffic_totals = {}   # device -> {(client IP, direction): bytes in that window}
+        self._traffic_pending = {}  # client IP -> {'rx'|'tx': [bytes still to add, bytes per second]}
+        self._traffic_time = time.time()
         self._unifi_cfg = (None, {}, {})    # system_cfg, its WireGuard servers, its networks
         self._networks = []     # further UniFi networks found on OPNsense, as port-like dicts
         super().__init__(config)
@@ -351,6 +370,8 @@ class OPNsenseApiCollector(RemoteCollector):
         self.data['wan_loss'] = None if self.stale else parse_ms((self._wan_gateway_status() or {}).get('loss'))
         if self._wg_servers:
             self._update_vpn()
+        if self._traffic:
+            self._update_traffic()
 
     def _read_unifi_cfg(self):
         raw = self.config.get('provisioned', 'system_cfg', fallback=None)
@@ -387,6 +408,108 @@ class OPNsenseApiCollector(RemoteCollector):
             net['lease_count'] = sum(_in_network(lease['ip'], net['network']) for lease in leases)
             hosts = [h for h in hosts if not _in_network(h['ip'], net['network'])]
         return hosts
+
+    # ── Client traffic ───────────────────────────────────────────────────
+
+    def _update_traffic(self):
+        """data['client_traffic']: {MAC: {'rx': bytes, 'tx': bytes}}, growing counters of what each client downloaded
+        and uploaded through OPNsense since we started, from its NetFlow totals."""
+        self.data.setdefault('client_traffic', {})
+        now = time.time()
+        self._release_traffic(now)
+        if self.stale or now < self._traffic_next:
+            return
+        self._traffic_next = now + self.TRAFFIC_INTERVAL
+        try:
+            self._read_traffic(now)
+        except RemoteApiError as e:
+            if e.status in (403, 404):
+                if not self._traffic_denied:
+                    logger.error('OPNsense API: %s - no client traffic: the API user needs the "Diagnostics: Network '
+                                 'Insight" privilege (README "Showing client traffic in UniFi")', e)
+                self._traffic_denied = True
+                self._traffic_next = now + self.TRAFFIC_DENIED_RETRY
+            else:
+                logger.debug('OPNsense API: %s', e)
+            return
+        self._traffic_denied = False
+
+    def _read_traffic(self, now):
+        """Queue the bytes added to OPNsense's totals since the last read."""
+        base = '/api/diagnostics/networkinsight'
+        meta = self.api.get(f'{base}/get_metadata')
+        sync = _to_int(meta.get('last_sync')) if isinstance(meta, dict) else 0
+        if not sync or sync == self._traffic_sync[0]:
+            if now - self._traffic_sync[1] > self.TRAFFIC_STALLED and not self._traffic_stalled:
+                logger.warning('OPNsense has recorded no NetFlow data for %d minutes, so clients show no traffic: check '
+                               'Reporting -> NetFlow (interfaces, "Capture local")', self.TRAFFIC_STALLED // 60)
+                self._traffic_stalled = True
+            return
+        keep, limit = self.TRAFFIC_WINDOW
+        # `sync` is OPNsense's clock: ours may differ
+        start = previous = self._traffic_start
+        if start is None or not keep <= sync - start <= limit:
+            start = (sync - keep) // 300 * 300
+        # Read everything before counting anything, so a failed request can't count bytes twice
+        totals = self._traffic_window(base, start, sync)
+        if previous is None or not 0 <= sync - previous < 3300:
+            compare = None  # first read, or OPNsense no longer has 5-minute totals that far back
+        elif previous == start:
+            compare = totals
+        else:
+            compare = self._traffic_window(base, previous, sync)    # a later window has smaller totals
+        if compare is not None:
+            for device in compare.keys() & self._traffic_totals.keys():
+                before = self._traffic_totals[device]
+                for (ip, direction), total in compare[device].items():
+                    self._queue_traffic(ip, direction, total - before.get((ip, direction), 0))
+        self._traffic_totals, self._traffic_start = totals, start
+        self._traffic_sync = (sync, now)
+        self._traffic_stalled = False
+
+    def _traffic_window(self, base, start, sync):
+        """{device: {(client IP, 'rx'|'tx'): bytes}} of the LAN side since `start`."""
+        totals = {}
+        for port in self.ports + self._networks:
+            row = self._row_for(port['realif'])
+            if row is None or port['type'].lower() == 'wan':
+                continue
+            device = totals.setdefault(row['device'], {})
+            # `in` entered OPNsense from this network: src_addr is the client, uploading.
+            # For `out`, OPNsense stores the destination as src_addr: the client, downloading.
+            for rec in _rows(self.api.get(
+                    f'{base}/top/FlowSourceAddrTotals/{start}/{sync + 600}/src_addr,direction/octets/5000',
+                    {'filter_field': 'if', 'filter_value': row['device']})):
+                direction = {'in': 'tx', 'out': 'rx'}.get(rec.get('direction'))
+                if direction and rec.get('src_addr'):
+                    device[(rec['src_addr'], direction)] = float(rec.get('total') or 0)
+        return totals
+
+    def _queue_traffic(self, ip, direction, added):
+        if added <= 0:
+            return
+        pending = self._traffic_pending.setdefault(ip, {}).setdefault(direction, [0, 0])
+        pending[0] += added
+        # OPNsense reports in lumps minutes apart; adding a lump at once would show as a burst of speed
+        pending[1] = pending[0] / self.TRAFFIC_SPREAD
+
+    def _release_traffic(self, now):
+        elapsed, self._traffic_time = max(0, now - self._traffic_time), now
+        hosts = list(self.data.get('host_table', []))
+        for net in self._networks:
+            hosts += net.get('host_table', [])
+        macs = {h['ip']: h['mac'] for h in hosts}
+        for ip, directions in list(self._traffic_pending.items()):
+            for direction, pending in list(directions.items()):
+                amount = min(pending[0], pending[1] * elapsed)
+                pending[0] -= amount
+                if pending[0] < 1:
+                    del directions[direction]
+                if ip in macs:  # per MAC: an address can move to another client
+                    counters = self.data['client_traffic'].setdefault(macs[ip], {'rx': 0, 'tx': 0})
+                    counters[direction] += amount
+            if not directions:
+                del self._traffic_pending[ip]
 
     # ── WireGuard ────────────────────────────────────────────────────────
 

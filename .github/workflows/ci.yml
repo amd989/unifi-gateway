@@ -51,3 +51,20 @@ jobs:
 
       - name: CLI help check
         run: python unifi_gateway.py --help
+
+  openwrt-packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the packages
+        run: |
+          sh pkg/openwrt/build-ipk.sh 0.0.1
+          sh pkg/openwrt/build-apk.sh 0.0.1
+
+      - name: Install the .ipk on OpenWRT 24.10
+        run: sh pkg/openwrt/test-install.sh dist/*.ipk
+
+      - name: Install the .apk on OpenWRT 25.12
+        run: sh pkg/openwrt/test-install.sh dist/*.apk
