@@ -336,24 +336,43 @@ class RouterOSCollector(RemoteCollector):
     def _get_interface_addresses(self):
         ret = {}
         for port in self.ports:
+            candidates = []
             for row in self._addresses:
                 if row.get('interface') != port['realif'] or _is_true(row.get('disabled')) \
                         or _is_true(row.get('invalid')):
                     continue
                 try:
-                    iface = ipaddress.IPv4Interface(str(row.get('address')))
+                    candidates.append((ipaddress.IPv4Interface(str(row.get('address'))), row))
                 except ValueError:
                     continue
-                entry = {'address': str(iface.ip), 'netmask': str(iface.netmask)}
-                if port['type'].lower() == 'wan':
-                    # Point-to-point (PPPoE): the route only names the interface, `network` is the other end
-                    peer = _ipv4(row.get('network')) if iface.network.prefixlen == 32 else None
-                    gw = self._default_gw or (peer if peer != str(iface.ip) else None)
-                    if gw:
-                        entry['gateway'] = gw
-                ret[port['ifname']] = entry
-                break
+            if not candidates:
+                continue
+            is_wan = port['type'].lower() == 'wan'
+            iface, row = self._pick_address(candidates, self._default_gw if is_wan else None)
+            entry = {'address': str(iface.ip), 'netmask': str(iface.netmask)}
+            if is_wan:
+                # Point-to-point (PPPoE): the route only names the interface, `network` is the other end
+                peer = _ipv4(row.get('network')) if iface.network.prefixlen == 32 else None
+                gw = self._default_gw or (peer if peer != str(iface.ip) else None)
+                if gw:
+                    entry['gateway'] = gw
+            ret[port['ifname']] = entry
         return ret
+
+    @staticmethod
+    def _pick_address(candidates, gateway=None):
+        """The port's address when an interface has several (e.g. a WAN with an extra static address to reach a
+        bridged modem's web page): the one whose subnet holds the default gateway, else the DHCP-assigned
+        (`dynamic`) one, else the first RouterOS lists."""
+        if gateway:
+            gw = ipaddress.IPv4Address(gateway)
+            for iface, row in candidates:
+                if gw in iface.network:
+                    return iface, row
+        for iface, row in candidates:
+            if _is_true(row.get('dynamic')):
+                return iface, row
+        return candidates[0]
 
     @staticmethod
     def _gateway_from(routes):

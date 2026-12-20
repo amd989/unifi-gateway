@@ -5,6 +5,7 @@ Addresses and MACs are documentation values (RFC 5737, locally administered MACs
 an RB5009 on RouterOS 7.25."""
 import configparser
 import copy
+import ipaddress
 import json
 import logging
 import pathlib
@@ -253,6 +254,22 @@ class TestCollector:
         assert ip['eth0'] == {'address': '192.0.2.1', 'netmask': '255.255.255.0'}
         assert ip['eth1'] == {'address': '203.0.113.84', 'netmask': '255.255.240.0', 'gateway': '203.0.113.1'}
         assert collector._get_default_gateway() == '203.0.113.1'
+
+    def test_wan_with_extra_address_for_the_modem(self, collector, fake_api):
+        # A static address to reach a bridged modem's web page, listed before the DHCP one (as RouterOS does)
+        fake_api.get_responses['/rest/ip/address'].insert(0, {
+            'address': '192.168.100.10/24', 'interface': 'ether8-wan', 'disabled': 'false', 'invalid': 'false',
+            'dynamic': 'false'})
+        fake_api.get_responses['/rest/ip/address'][2]['dynamic'] = 'true'
+        collector.update()
+        assert collector.data['ip']['eth1'] == {
+            'address': '203.0.113.84', 'netmask': '255.255.240.0', 'gateway': '203.0.113.1'}
+
+    def test_address_pick_without_gateway(self):
+        rows = [{'address': '192.168.100.10/24', 'dynamic': 'false'}, {'address': '203.0.113.84/20', 'dynamic': 'true'}]
+        candidates = [(ipaddress.IPv4Interface(r['address']), r) for r in rows]
+        assert str(RouterOSCollector._pick_address(candidates)[0].ip) == '203.0.113.84'   # DHCP-assigned wins
+        assert str(RouterOSCollector._pick_address(candidates[:1])[0].ip) == '192.168.100.10'
 
     def test_vpn_table_default_never_picked(self):
         routes = [{'gateway': '198.51.100.9', 'routing-table': 'via-office', 'active': 'true'},
