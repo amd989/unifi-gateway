@@ -222,3 +222,11 @@ def test_response_is_json_checked(plain):
     with pytest.raises(RemoteApiError) as e:
         RemoteHttpClient(url, AUTH, allow_http=True).get('/html')
     assert e.value.kind == 'json'
+
+
+def test_a_name_that_is_not_utf8_does_not_cost_the_answer(plain):
+    server, url = plain()
+    server.routes['/utf8'] = (200, {}, '[{"name": "ñ"}]'.encode())
+    server.routes['/cp1252'] = (200, {}, '[{"name": "ñ"}]'.encode('cp1252'))
+    client = RemoteHttpClient(url, AUTH, allow_http=True)
+    assert client.get('utf8') == client.get('cp1252') == [{'name': 'ñ'}]

@@ -130,6 +130,8 @@ class RouterOSCollector(RemoteCollector):
     LEASES_TTL = 30
     SYSINFO_TTL = 3600
     MONITOR_TTL = 60    # negotiated link rates barely change; one monitor call a minute is plenty
+    PING_TARGET = '1.1.1.1'     # an address: it isn't documented whether /rest/ping resolves names
+    PING_COUNT = 10     # loss is reported until the next ping (5 min), so one lost packet must not weigh 33%
 
     def __init__(self, config):
         self.config = config
@@ -148,6 +150,7 @@ class RouterOSCollector(RemoteCollector):
         self._rates = ({}, 0)       # realif -> negotiated Mb/s, and when read
         self._wan_loss = None
         self._identity_error_logged = False
+        self._mac_warned = set()    # ports whose missing MAC has been logged
         super().__init__(config)
 
     # ── Config / client ──────────────────────────────────────────────────
@@ -216,6 +219,7 @@ class RouterOSCollector(RemoteCollector):
     def update(self):
         super().update()
         self.data['wan_loss'] = None if self.stale else self._wan_loss
+        self.data['ping_target'] = self._ping_target()
 
     def _row_for(self, realif):
         return self._ifrows.get(str(realif))
@@ -320,9 +324,12 @@ class RouterOSCollector(RemoteCollector):
             if mac:
                 ret[ifname] = mac
             else:
-                # No rows yet means RouterOS hasn't answered (logged elsewhere); RemoteCollector retries every cycle
-                (logger.warning if self._ifrows else logger.debug)(
-                    'Could not determine MAC for %s (%s) via RouterOS API', ifname, port['realif'])
+                # No rows yet means RouterOS hasn't answered (logged elsewhere). RemoteCollector retries every
+                # cycle, and a PPPoE interface never has a MAC, so log it once.
+                if self._ifrows and ifname not in self._mac_warned:
+                    self._mac_warned.add(ifname)
+                    logger.warning('Could not determine MAC for %s (%s) via RouterOS API; if the interface has '
+                                   'none (PPPoE), set "mac" for this port', ifname, port['realif'])
                 ret[ifname] = ZERO_MAC
         return ret
 
@@ -338,8 +345,12 @@ class RouterOSCollector(RemoteCollector):
                 except ValueError:
                     continue
                 entry = {'address': str(iface.ip), 'netmask': str(iface.netmask)}
-                if port['type'].lower() == 'wan' and self._default_gw:
-                    entry['gateway'] = self._default_gw
+                if port['type'].lower() == 'wan':
+                    # Point-to-point (PPPoE): the route only names the interface, `network` is the other end
+                    peer = _ipv4(row.get('network')) if iface.network.prefixlen == 32 else None
+                    gw = self._default_gw or (peer if peer != str(iface.ip) else None)
+                    if gw:
+                        entry['gateway'] = gw
                 ret[port['ifname']] = entry
                 break
         return ret
@@ -425,14 +436,27 @@ class RouterOSCollector(RemoteCollector):
             if found:
                 self._nameservers = (found[:3], time.time())
                 return found[:3]
-        return servers or super()._get_nameservers()
+        if servers:
+            return servers
+        # Not the base class: that reads this host's resolv.conf. Clients normally ask the router itself.
+        lan_ip = next((self.data['ip'][p['ifname']]['address'] for p in self.ports
+                       if p['type'].lower() == 'lan' and p['ifname'] in self.data.get('ip', {})), None)
+        return [lan_ip] if lan_ip else []
+
+    def _ping_target(self):
+        """What the latency is measured against, also reported to the controller. The base class default is a
+        name, for a ping from this host."""
+        configured = self.config.get('gateway', 'ping_target', fallback='').strip()
+        if configured or str(self.opt('latency_source', 'ROUTEROS_LATENCY_SOURCE', 'router')).lower() != 'router':
+            return configured or None
+        return self.PING_TARGET
 
     def _get_latency(self):
         """Ping from the router (`latency_source = router`, the default), which also gives WAN loss."""
         if str(self.opt('latency_source', 'ROUTEROS_LATENCY_SOURCE', 'router')).lower() != 'router':
             return super()._get_latency()
-        target = self.config.get('gateway', 'ping_target', fallback='1.1.1.1')
-        rows = self._safe_post('ping', {'address': target, 'count': '3'}, quiet=True)
+        rows = self._safe_post('ping', {'address': self._ping_target(), 'count': str(self.PING_COUNT),
+                                        'interval': '200ms'})
         if not isinstance(rows, list) or not rows:
             logger.debug('No ping result from the router, falling back to ping from this host')
             self._wan_loss = None

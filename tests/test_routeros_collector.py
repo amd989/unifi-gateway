@@ -5,6 +5,9 @@ Addresses and MACs are documentation values (RFC 5737, locally administered MACs
 an RB5009 on RouterOS 7.25."""
 import configparser
 import copy
+import logging
+import pathlib
+import re
 
 import pytest
 
@@ -12,6 +15,7 @@ import tools
 from collectors import create_collector
 from collectors.remote import RemoteApiError, RemoteHttpClient
 from collectors.routeros import RouterOSCollector, make_client, parse_duration, parse_rate
+from unifi_protocol import _build_uptime_stats
 
 WAN_MAC = '02:00:00:00:00:08'
 LAN_MAC = '02:00:00:00:00:0b'
@@ -196,6 +200,17 @@ class TestClient:
         assert make_client(ros_config)
 
 
+    def test_readme_example_loads(self, tmp_path):
+        readme = (pathlib.Path(__file__).parent.parent / 'README.md').read_text(encoding='utf-8')
+        example = next(b for b in re.findall(r'```ini\n(.*?)```', readme, re.S) if '[routeros]' in b)
+        secret = tmp_path / 'pw'
+        secret.write_text('pw\n')
+        example = example.replace('/run/secrets/routeros-pw', str(secret)).replace('AB:CD:...', 'AB:' * 31 + 'AB')
+        cfg = configparser.RawConfigParser()    # as unifi_gateway.py reads it: no comments after a value
+        cfg.read_string(example)
+        assert make_client(cfg).base_url == 'https://192.168.88.1'
+
+
 class TestCollector:
 
     def test_factory_selects_routeros(self, collector):
@@ -311,7 +326,7 @@ class TestCollector:
     def test_latency_and_loss_from_router(self, collector, fake_api):
         assert collector.data['latency'] == pytest.approx(63.4)
         assert collector.data['wan_loss'] == 33
-        assert ('/rest/ping', {'address': '1.1.1.1', 'count': '3'}) in fake_api.posts
+        assert ('/rest/ping', {'address': '1.1.1.1', 'count': '10', 'interval': '200ms'}) in fake_api.posts
 
     def test_stale_router_reports_links_down(self, collector, fake_api):
         fake_api.down = True
@@ -319,3 +334,34 @@ class TestCollector:
         collector.update()
         assert collector.data['link_up'] == {'eth0': False, 'eth1': False}
         assert collector.data['wan_loss'] is None
+
+    def test_nameservers_never_from_this_host(self, ros_config, fake_api):
+        fake_api.get_responses['/rest/ip/dns'] = {'servers': '2001:db8::1', 'dynamic-servers': ''}
+        assert create_collector(ros_config).data['nameservers'] == ['192.0.2.1']    # the router's LAN address
+        fake_api.down = True
+        assert create_collector(ros_config).data['nameservers'] == []
+
+    def test_pppoe_wan(self, ros_config, fake_api, caplog):
+        ros_config.set('gateway', 'ports', '[{"ifname":"eth0","name":"LAN","type":"lan","realif":"bridge"},'
+                                           '{"ifname":"eth1","name":"WAN","type":"wan","realif":"pppoe-out1"}]')
+        fake_api.get_responses['/rest/interface'].append({'name': 'pppoe-out1', 'type': 'pppoe-out', 'running': 'true'})
+        fake_api.get_responses['/rest/ip/address'].append(
+            {'address': '203.0.113.84/32', 'network': '203.0.113.1', 'interface': 'pppoe-out1'})
+        fake_api.get_responses['/rest/ip/route'] = [
+            {'dst-address': '0.0.0.0/0', 'gateway': 'pppoe-out1', 'immediate-gw': 'pppoe-out1',
+             'routing-table': 'main', 'active': 'true'}]
+        with caplog.at_level(logging.WARNING, logger='unifi-gateway'):
+            dc = create_collector(ros_config)
+            dc.update()
+            dc.update()
+        assert dc.data['ip']['eth1']['gateway'] == '203.0.113.1'
+        assert len([r for r in caplog.records if 'Could not determine MAC for eth1' in r.getMessage()]) == 1
+
+    def test_reports_the_target_it_pings(self, ros_config, fake_api):
+        ros_config.remove_option('gateway', 'ping_target')
+        dc = create_collector(ros_config)
+        pinged = next(body['address'] for path, body in fake_api.posts if path == '/rest/ping')
+        assert _build_uptime_stats(ros_config, dc, 'eth1')['WAN']['monitors'][0]['target'] == pinged == '1.1.1.1'
+        ros_config.set('gateway', 'ping_target', '9.9.9.9')
+        dc.update()
+        assert _build_uptime_stats(ros_config, dc, 'eth1')['WAN']['monitors'][0]['target'] == '9.9.9.9'
