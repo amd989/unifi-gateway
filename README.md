@@ -282,6 +282,8 @@ services:
       OPNSENSE_WAN_GATEWAY: ${OPNSENSE_WAN_GATEWAY:-}
       # Show WireGuard users in UniFi: the OPNsense device, e.g. wg1 (README)
       OPNSENSE_WIREGUARD: ${OPNSENSE_WIREGUARD:-}
+      # Show each client's traffic in UniFi: needs NetFlow on OPNsense (README)
+      OPNSENSE_CLIENT_TRAFFIC: ${OPNSENSE_CLIENT_TRAFFIC:-}
       # Controller inform URL: the container adopts itself once you click Adopt in the controller
       UNIFI_ADOPT_URL: ${UNIFI_ADOPT_URL:?UNIFI_ADOPT_URL is required}
       # Emulated model: uxg = Gateway Lite (default), usg = UniFi Security Gateway (deprecated).
@@ -333,6 +335,7 @@ UNIFI_ADOPT_URL=http://192.168.1.10:8080/inform
 # OPNSENSE_DHCP_BACKEND=kea          # auto (default), kea, dnsmasq, isc, none
 # OPNSENSE_WAN_GATEWAY=WAN_DHCP      # gateway name whose latency is reported
 # OPNSENSE_WIREGUARD=wg1             # show WireGuard users in UniFi, see below
+# OPNSENSE_CLIENT_TRAFFIC=true       # show each client's traffic in UniFi, see below
 # UNIFI_GW_ISP_NAME="Your ISP"       # label shown for the WAN in UniFi
 # UNIFI_GW_PORTS='[{"ifname":"eth0","name":"LAN","type":"lan","realif":"opt1"},{"ifname":"eth1","name":"WAN","type":"wan","realif":"wan"}]'
 # UNIFI_GW_LAN_MAC=aa:bb:cc:dd:ee:ff # default: read from OPNsense's first LAN port
@@ -601,6 +604,7 @@ They're logged as unavailable.
 | Uptime, memory, hostname | `/api/diagnostics/system/system_time`, `system_resources`, `system_information` | Lobby: Dashboard |
 | CPU (sampled every `cpu_interval`, default 60 s) | `/api/diagnostics/activity/get_activity` | Diagnostics: System Activity |
 | WireGuard users (only with `wireguard` set) | `/api/wireguard/service/show` | the WireGuard *status* page |
+| Traffic per client (only with `client_traffic` on) | `/api/diagnostics/networkinsight/get_metadata`, `top/FlowSourceAddrTotals/…` | Diagnostics: Network Insight |
 
 OPNsense privileges are per page, not read-only: some of these (Kea, Gateways) also allow changes through
 the API. Only grant the DHCP privilege for the server you use, and keep the key secret.
@@ -623,6 +627,7 @@ Options go in an `[opnsense]` section (see `conf/unifi-gateway.opnsense.sample.c
 | `latency_source` | | `gateway` | `gateway` (dpinger) or `ping` (from the container) |
 | `nameservers` | `OPNSENSE_NAMESERVERS` | *(DNS received on WAN, else LAN IP)* | Comma-separated |
 | `wireguard` | `OPNSENSE_WIREGUARD` | *(off)* | WireGuard devices whose users to show, e.g. `wg1` or `wg1,wg2`. Each is matched to the UniFi server with the same port; `wg1=2` picks UniFi's server 2 instead. See [below](#showing-opnsense-wireguard-users-in-unifi) |
+| `client_traffic` | `OPNSENSE_CLIENT_TRAFFIC` | `false` | Show each client's traffic, from OPNsense's NetFlow data. See [below](#showing-client-traffic-in-unifi) |
 | `cpu_interval` | | `60` | Seconds between CPU samples (runs `top` on OPNsense for ~2 s); `0` disables |
 
 #### Showing other OPNsense networks (VLANs, DMZ) in UniFi
@@ -656,6 +661,34 @@ always listed, and shows as offline while that peer isn't connected.
 
 A peer counts as connected while OPNsense reports it `online`, or had a handshake in the last 3 minutes. WireGuard
 keeps no session start, so the uptime counts from when the emulator first saw the peer connected.
+
+#### Showing client traffic in UniFi
+
+Optional, and only for the Gateway Lite model. UniFi's client list shows each client's download, upload and usage, taken
+from OPNsense's NetFlow data.
+
+**Without it, every client shows 0 bps, WiFi clients included.** While a UniFi OS gateway such as the Gateway Lite is
+connected, UniFi takes live speeds from the gateway only, even for clients of your access points. WiFi details (band,
+channel, signal) still come from the access point.
+
+1. In OPNsense, go to Reporting → NetFlow:
+   - **Listening interfaces**: the WAN and every network whose clients you want to see.
+   - **WAN interfaces**: the WAN. Without this, downloads are counted for the router instead of the client.
+   - **Capture local**: on.
+
+   NetFlow uses some CPU and disk space on the router.
+2. Give the emulator's user the **Diagnostics: Network Insight** privilege. It shows which addresses your clients talk
+   to; the emulator only reads the totals per client. The *Netflow configuration* privilege isn't needed.
+3. Set `OPNSENSE_CLIENT_TRAFFIC=true` and deploy.
+
+What to expect:
+
+- **Usage is right, speed is an average.** OPNsense processes the data every few minutes, and the emulator spreads it
+  over 5 minutes. A long transfer is only recorded when it ends, or after NetFlow's *active timeout* (30 minutes by
+  default), so its speed shows up late.
+- Counting starts when the emulator starts. Traffic recorded while it was stopped isn't added.
+- Only IPv4, and only traffic that goes through OPNsense: two devices on the same network talk to each other directly.
+- If the log says `OPNsense has recorded no NetFlow data`, check step 1.
 
 
 ## Docker
