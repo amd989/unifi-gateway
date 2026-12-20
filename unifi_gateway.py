@@ -301,7 +301,7 @@ class UnifiGateway(Daemon):
         if self.config.get('gateway', 'device', fallback='').upper().startswith('UGW'):
             logger.warning('Emulating a USG is deprecated and will be removed in a later release: UniFi Network '
                            '10.6 is the last release line that supports it. To move to the Gateway Lite, see '
-                           '"Moving from the USG to the Gateway Lite" in the README')
+                           'https://github.com/amd989/unifi-gateway/wiki/Emulated-Model')
         self._init_collector()
         signal.signal(signal.SIGTERM, self._handle_signal)
         signal.signal(signal.SIGINT, self._handle_signal)

@@ -31,6 +31,10 @@ python unifi_gateway.py restart
 docker compose up -d
 ```
 
+## Documentation
+
+The README covers only what the project is, installation and a quick start. Everything else (setup guides, options, troubleshooting, protocol notes) is in the [wiki](https://github.com/amd989/unifi-gateway/wiki), a separate git repository: `https://github.com/amd989/unifi-gateway.wiki.git`. Document a new feature or option on its wiki page, and add new pages to `Home.md` and `_Sidebar.md`. Log messages, `docker-compose.opnsense.yml` and the sample configs link to wiki pages by name, so update them when renaming a page.
+
 ## Architecture
 
 The codebase uses psutil for cross-platform data collection (Linux + FreeBSD). Tests live in `tests/` using pytest.
@@ -57,7 +61,7 @@ The codebase uses psutil for cross-platform data collection (Linux + FreeBSD). T
 
 **Config:** `conf/unifi-gateway.conf` — INI format with `[global]`, `[gateway]`, and `[provisioned]` sections. The `ports` field maps emulated UniFi interface names (`eth0`/`eth1`/`eth2`) to real system interfaces via `realif`. Config is modified at runtime by controller responses and saved back. Optional keys: `hostname`, `dhcp_lease_file`, `dhcp_lease_format`, `ping_target`, `speedtest_file`, `platform`, `extra_inform` (JSON merged into the inform).
 
-**UniFi OS gateway models:** `device` values not starting with `UGW` (e.g. `UXG` = Gateway Lite) make `_create_complete_inform` add `port_table` (built from `ports` with live counters) and `udapi_version.versionDetail` (`UDAPI_VERSION_DETAIL`). The controller then provisions udapi config instead of the USG config. See the README section "How the Gateway Lite emulation works".
+**UniFi OS gateway models:** `device` values not starting with `UGW` (e.g. `UXG` = Gateway Lite) make `_create_complete_inform` add `port_table` (built from `ports` with live counters) and `udapi_version.versionDetail` (`UDAPI_VERSION_DETAIL`). The controller then provisions udapi config instead of the USG config. See the wiki page [How It Works](https://github.com/amd989/unifi-gateway/wiki/How-It-Works).
 
 **Environment variables:** `UNIFI_GW_CONFIG` (config path), `UNIFI_GW_LOG_LEVEL` (DEBUG/INFO/WARNING/ERROR), `UNIFI_GW_LOG_FILE` (log to file). `UNIFI_GW_<KEY>` overrides deployment keys (`ENV_CONFIG_KEYS` in `unifi_gateway.py`: platform, ports, lan_ip, lan_mac, …) via `apply_env_config()`, which also fills `CONFIG_DEFAULTS` so a container runs without a config file (`docker-compose.opnsense.yml`). Adoption state is never taken from the environment.
 
