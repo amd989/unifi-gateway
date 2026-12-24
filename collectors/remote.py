@@ -105,6 +105,15 @@ def _https_handler(verify, fingerprint, label):
     return urllib.request.HTTPSHandler(context=context), context
 
 
+def _decode(raw):
+    """JSON is UTF-8, but a router may pass names through as the bytes someone typed (RouterOS comments and
+    DHCP hostnames). One odd name must not cost the whole answer."""
+    try:
+        return raw.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return raw.decode('cp1252', errors='replace')
+
+
 # ── HTTP client ──────────────────────────────────────────────────────────
 
 class RemoteHttpClient:
@@ -186,7 +195,7 @@ class RemoteHttpClient:
             self._down_since_cycle = True
             raise RemoteApiError(f'{method} {path}: {reason}', kind=kind) from e
         try:
-            return json.loads(raw)
+            return json.loads(_decode(raw))
         except ValueError as e:
             raise RemoteApiError(f'{method} {path}: invalid JSON', kind='json') from e
 

@@ -31,7 +31,8 @@ There are two ways to run it:
 
 - **On the router**, from a package. Follow the steps below.
 - **On another machine, in Docker**, reading OPNsense over its REST API. Nothing is installed on the router. Follow
-  [OPNsense with Docker](https://github.com/amd989/unifi-gateway/wiki/OPNsense-with-Docker).
+  [OPNsense with Docker](https://github.com/amd989/unifi-gateway/wiki/OPNsense-with-Docker). MikroTik routers work the
+  same way over RouterOS's REST API: see [MikroTik RouterOS](https://github.com/amd989/unifi-gateway/wiki/MikroTik-RouterOS).
 
 On Debian 12/13, RHEL, Rocky or Fedora:
 

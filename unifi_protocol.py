@@ -404,7 +404,8 @@ def _build_port_table(dc, ports):
 
 def _build_uptime_stats(config, dc, wan_if):
     """WAN health in the UniFi OS gateway format: uptime, availability and latency per WAN."""
-    target = config.get('gateway', 'ping_target') if config.has_option('gateway', 'ping_target') else 'ping.ubnt.com'
+    # A collector may ping something else by default
+    target = dc.data.get('ping_target') or config.get('gateway', 'ping_target', fallback='ping.ubnt.com')
     has_ip = bool(dc.data.get('ip', {}).get(wan_if, {}).get('address'))
     latency = dc.data.get('latency') or 0
     reachable = has_ip and latency > 0
